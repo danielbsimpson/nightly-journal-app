@@ -1,12 +1,13 @@
 """FastAPI entrypoint for the Voice Journal backend.
 
-Phase 3 wires up two endpoints:
-
 * ``GET /health`` — always returns 200 while the API is responsive, reporting
   transcription and processing readiness separately (see ADR 0003) so an
   llama-server outage never blocks recording or transcription.
 * ``POST /transcribe`` — accepts a Recording, returns its Transcript and the
   backend-measured duration, then discards the audio unless ``RETAIN_AUDIO=true``.
+* ``POST /process`` — accepts a Transcript, returns a Draft. A pure function:
+  it never writes to disk, and failures use a stable error envelope so the
+  frontend can offer a retry without losing the Transcript.
 
 The Whisper model is loaded once at startup so device and model problems surface
 before the Author records.
@@ -22,9 +23,18 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from backend.config import Settings, get_settings
-from backend.llm import check_llama_server
+from backend.llm import (
+    LLMUnavailableError,
+    ProcessingFailedError,
+    ProcessingTimeoutError,
+    check_llama_server,
+    process_transcript,
+)
+from backend.models import Draft
 from backend.stt import (
     AudioTooLongError,
     AudioTooShortError,
@@ -35,6 +45,39 @@ from backend.stt import (
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+class ProcessRequest(BaseModel):
+    """Body of ``POST /process``.
+
+    ``existing_tags`` is the Author's current tag vocabulary, passed into the
+    prompt as preferred terms so the model reuses them instead of inventing
+    near-duplicates. Once entry storage lands (Phase 5) the backend index
+    supplies these; until then the client may send them.
+    """
+
+    transcript: str = Field(min_length=1)
+    existing_tags: list[str] = Field(default_factory=list)
+
+
+# Author-safe messages per error code; raw provider errors stay in the server log.
+_PROCESS_ERRORS: dict[type, tuple[int, str, str]] = {
+    LLMUnavailableError: (
+        503,
+        "LLM_UNAVAILABLE",
+        "The LLM server is unavailable. Start llama-server and try again.",
+    ),
+    ProcessingFailedError: (
+        502,
+        "PROCESSING_FAILED",
+        "The model could not produce a valid draft. Try again.",
+    ),
+    ProcessingTimeoutError: (
+        504,
+        "PROCESSING_TIMEOUT",
+        "Processing took longer than 120 seconds. Try again.",
+    ),
+}
 
 
 def _load_transcriber(settings: Settings) -> Transcriber | None:
@@ -129,6 +172,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "transcript": result.transcript,
             "audio_duration_seconds": result.audio_duration_seconds,
         }
+
+    @app.post("/process")
+    def process(request: ProcessRequest) -> Draft:
+        if not request.transcript.strip():
+            raise HTTPException(status_code=422, detail="The transcript was empty.")
+
+        try:
+            return process_transcript(
+                request.transcript,
+                app.state.settings,
+                existing_tags=request.existing_tags,
+            )
+        except tuple(_PROCESS_ERRORS) as error:
+            status, code, message = _PROCESS_ERRORS[type(error)]
+            logger.error("/process failed with %s: %s", code, error)
+            return JSONResponse(
+                status_code=status,
+                content={"error": {"code": code, "message": message, "retryable": True}},
+            )
 
     return app
 

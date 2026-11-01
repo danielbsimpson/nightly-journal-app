@@ -107,6 +107,20 @@ llama-server -m /path/to/model.gguf --port 8080 --jinja
 
 This exposes an OpenAI-compatible API at `http://localhost:8080`; the backend reads its transcript-processing responses with JSON-schema constrained output.
 
+Models already pulled with Ollama work too — its blobs are plain GGUF files, so `llama-server -m ~/.ollama/models/blobs/sha256-<digest> --port 8080 --jinja` serves them without a second download.
+
+#### Tested models
+
+Three locally available GGUF models were run against the same rambling ~45-second transcript through `/process` (RTX GPU, full offload, default `LLAMA_TEMPERATURE=0.5`). All three produced schema-valid drafts on the first attempt — the JSON-schema grammar makes structure a non-issue — so the differences are in writing quality:
+
+| Model | Time | Quality notes |
+|---|---|---|
+| **llama3.1 8b** (recommended) | ~6s | Best overall. Clean first-person summary, most accurate mood, reused the preferred tag vocabulary, precise action items. |
+| **qwen2.5 7b** | ~7s | Good structure and tag reuse, but garbled a detail of the transcript (invented "I also remembered to call her") and the summary reads slightly stilted. |
+| **phi4-mini** | ~6s | Fastest, but drifts into third person ("The author had a chaotic day…") despite the first-person instruction, and the summary runs long. Also promoted an inferred intent into an action item. |
+
+A quick way to repeat the comparison with whatever llama-server is running: `python scripts/live_process_check.py "<model label>"` (run from the repo root with the venv active).
+
 ### 2. Clone and install
 
 ```bash
@@ -211,7 +225,7 @@ The mood vocabulary is deliberately **not** configurable — see [Mood vocabular
 | `/insights` | GET | Aggregated mood, tag, and streak data *(planned)* |
 | `/export` | GET | Download all entries as ZIP *(planned)* |
 
-`/process` is a pure function: it reads a transcript and returns a draft without touching disk. The draft lives in the browser until you `POST /entries`. Responses are returned complete rather than streamed. Each request has a 120-second total deadline, including the optional single repair attempt. Failures use `{ "error": { "code": "...", "message": "...", "retryable": true } }`: llama-server unavailable returns `503 LLM_UNAVAILABLE`, invalid output after repair returns `502 PROCESSING_FAILED`, and the deadline returns `504 PROCESSING_TIMEOUT`. The frontend keeps the transcript available for an explicit retry; no partial Draft or raw provider error is returned.
+`/process` is a pure function: it reads a transcript and returns a draft without touching disk. The draft lives in the browser until you `POST /entries`. The request body may also carry an optional `existing_tags` array — the author's current tag vocabulary, passed into the prompt as preferred terms; once entry storage lands (Phase 5) the backend index supplies this itself. Responses are returned complete rather than streamed. Each request has a 120-second total deadline, including the optional single repair attempt. Failures use `{ "error": { "code": "...", "message": "...", "retryable": true } }`: llama-server unavailable returns `503 LLM_UNAVAILABLE`, invalid output after repair returns `502 PROCESSING_FAILED`, and the deadline returns `504 PROCESSING_TIMEOUT`. The frontend keeps the transcript available for an explicit retry; no partial Draft or raw provider error is returned.
 
 ### Example: process a transcript
 

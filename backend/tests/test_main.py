@@ -1,9 +1,10 @@
-"""Tests for the HTTP contract: ``GET /health`` and ``POST /transcribe``.
+"""Tests for the HTTP contract: ``GET /health``, ``POST /transcribe``, and
+``POST /process``.
 
 The Whisper model and llama-server are external boundaries. The model is injected
-as a fake Transcriber via ``app.state``; llama-server's probe is replaced with a
-stub. The temp-file lifecycle is exercised against the real filesystem through
-the endpoint.
+as a fake Transcriber via ``app.state``; llama-server's probe and processing
+client are replaced with stubs. The temp-file lifecycle is exercised against the
+real filesystem through the endpoint.
 """
 
 from __future__ import annotations
@@ -12,8 +13,9 @@ import os
 
 from fastapi.testclient import TestClient
 
-from backend import main, stt
+from backend import llm, main, stt
 from backend.config import Settings
+from backend.models import Draft
 
 
 class _FakeTranscriber:
@@ -164,3 +166,107 @@ def test_transcribe_rejects_undecodable_audio(monkeypatch):
     response = client.post("/transcribe", files=_audio_upload())
 
     assert response.status_code == 422
+
+
+# ─── POST /process ──────────────────────────────────────────────────────
+
+SAMPLE_DRAFT = Draft(
+    title="A Tough Day Redeemed by an Evening Run",
+    summary="Work felt overwhelming. An evening run helped reset mentally.",
+    mood="reflective",
+    tags=["work", "exercise", "wellbeing"],
+    action_items=["Block focus time tomorrow morning"],
+)
+
+
+def _process_client(monkeypatch, *, draft=None, error=None):
+    calls = []
+
+    def fake_process_transcript(transcript, settings, *, existing_tags=(), **kwargs):
+        calls.append({"transcript": transcript, "existing_tags": list(existing_tags)})
+        if error is not None:
+            raise error
+        return draft
+
+    monkeypatch.setattr(main, "process_transcript", fake_process_transcript)
+    client = _client(monkeypatch, transcriber=_FakeTranscriber())
+    return client, calls
+
+
+def test_process_returns_a_draft_and_never_touches_disk(monkeypatch):
+    client, calls = _process_client(monkeypatch, draft=SAMPLE_DRAFT)
+
+    response = client.post("/process", json={"transcript": "Today was tough..."})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "title": SAMPLE_DRAFT.title,
+        "summary": SAMPLE_DRAFT.summary,
+        "mood": "reflective",
+        "tags": ["work", "exercise", "wellbeing"],
+        "action_items": ["Block focus time tomorrow morning"],
+    }
+    assert calls[0]["transcript"] == "Today was tough..."
+
+
+def test_process_passes_existing_tags_as_preferred_vocabulary(monkeypatch):
+    client, calls = _process_client(monkeypatch, draft=SAMPLE_DRAFT)
+
+    client.post(
+        "/process",
+        json={"transcript": "Today was tough...", "existing_tags": ["work", "health"]},
+    )
+
+    assert calls[0]["existing_tags"] == ["work", "health"]
+
+
+def test_process_rejects_an_empty_transcript(monkeypatch):
+    client, calls = _process_client(monkeypatch, draft=SAMPLE_DRAFT)
+
+    response = client.post("/process", json={"transcript": "   "})
+
+    assert response.status_code == 422
+    assert calls == []
+
+
+def _assert_error_envelope(response, status, code):
+    assert response.status_code == status
+    body = response.json()
+    assert body["error"]["code"] == code
+    assert body["error"]["retryable"] is True
+    assert body["error"]["message"]
+
+
+def test_process_maps_unavailable_to_503(monkeypatch):
+    client, _ = _process_client(monkeypatch, error=llm.LLMUnavailableError("down"))
+
+    response = client.post("/process", json={"transcript": "Today was tough..."})
+
+    _assert_error_envelope(response, 503, "LLM_UNAVAILABLE")
+
+
+def test_process_maps_invalid_output_to_502(monkeypatch):
+    client, _ = _process_client(monkeypatch, error=llm.ProcessingFailedError("bad json"))
+
+    response = client.post("/process", json={"transcript": "Today was tough..."})
+
+    _assert_error_envelope(response, 502, "PROCESSING_FAILED")
+
+
+def test_process_maps_deadline_to_504(monkeypatch):
+    client, _ = _process_client(monkeypatch, error=llm.ProcessingTimeoutError("too slow"))
+
+    response = client.post("/process", json={"transcript": "Today was tough..."})
+
+    _assert_error_envelope(response, 504, "PROCESSING_TIMEOUT")
+
+
+def test_process_never_leaks_raw_provider_errors(monkeypatch):
+    client, _ = _process_client(
+        monkeypatch,
+        error=llm.LLMUnavailableError("CUDA error 999 at ggml-cuda.cu:123: secret trace"),
+    )
+
+    response = client.post("/process", json={"transcript": "Today was tough..."})
+
+    assert "ggml-cuda" not in response.text

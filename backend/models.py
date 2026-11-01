@@ -1,0 +1,69 @@
+"""Pydantic data models for the Voice Journal backend.
+
+``Mood`` is a closed vocabulary fixed in code — not configurable — so the mood
+chart keeps a stable axis across every entry ever written (see README,
+"Mood vocabulary"). Each mood carries a valence of −1 / 0 / +1, which orders
+the chart; it is not a score of the Author's day.
+
+``Draft`` is what ``/process`` returns: a processed Entry the Author has not
+yet committed. It lives only in the browser until saved via ``POST /entries``.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class Mood(str, Enum):
+    """The emotional tone of an Entry, from a fixed, closed set."""
+
+    GRATEFUL = "grateful"
+    EXCITED = "excited"
+    HOPEFUL = "hopeful"
+    REFLECTIVE = "reflective"
+    NEUTRAL = "neutral"
+    ANXIOUS = "anxious"
+    FRUSTRATED = "frustrated"
+    SAD = "sad"
+
+    @property
+    def valence(self) -> int:
+        """Whether this mood is negative (−1), neutral (0), or positive (+1)."""
+
+        return _VALENCE[self]
+
+
+_VALENCE: dict[Mood, int] = {
+    Mood.GRATEFUL: 1,
+    Mood.EXCITED: 1,
+    Mood.HOPEFUL: 1,
+    Mood.REFLECTIVE: 0,
+    Mood.NEUTRAL: 0,
+    Mood.ANXIOUS: -1,
+    Mood.FRUSTRATED: -1,
+    Mood.SAD: -1,
+}
+
+
+class Draft(BaseModel):
+    """A processed Entry awaiting the Author's review — never written to disk."""
+
+    title: str = Field(min_length=1)
+    summary: str = Field(min_length=1)
+    mood: Mood
+    tags: list[str] = Field(min_length=3, max_length=5)
+    action_items: list[str] = Field(default_factory=list)
+
+    @field_validator("title", "summary")
+    @classmethod
+    def _must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def _lowercase_tags(cls, tags: list[str]) -> list[str]:
+        return [tag.lower() for tag in tags]

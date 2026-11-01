@@ -93,30 +93,30 @@ nightly-journal-app/
 
 ## Phase 4 — LLM Processing (llama.cpp)
 
-- [ ] Run `llama-server` (from `C:\llama.cpp`) with a GGUF model — e.g. `llama-server -hf <user>/<repo-GGUF> --port 8080 --jinja` or `llama-server -m <path-to-model.gguf> --port 8080 --jinja` — reusing the model already downloaded for other projects rather than fetching a new one
-- [ ] Write `backend/llm.py` talking to llama-server's OpenAI-compatible `/v1/chat/completions`, using JSON-schema constrained output (`response_format: { "type": "json_schema", ... }`, backed by llama.cpp's GBNF grammars)
-- [ ] Design and test the core prompt (see Prompt Design section below)
-- [ ] Add `/process` POST endpoint — accept a Transcript, return a **Draft**; never write to disk
-- [ ] Validate the response against the Pydantic schema
-- [ ] On validation failure, retry **once** with a repair prompt, then fail with a clear error
-- [ ] On failure, keep the Transcript in the Draft so the user never loses a transcription
-- [ ] Return `{ "error": { "code": "...", "message": "...", "retryable": true } }` for failures: `503 LLM_UNAVAILABLE`, `502 PROCESSING_FAILED` after repair, or `504 PROCESSING_TIMEOUT`
-- [ ] Enforce one 120-second total `/process` deadline, including the optional repair attempt; make failures user-retryable without exposing raw provider errors or returning a partial Draft
-- [ ] Return the complete object — no streaming (parsing partial JSON isn't worth the complexity)
-- [ ] Make the llama-server URL, model, and temperature configurable via `.env` (`LLAMA_SERVER_URL`, `LLAMA_MODEL`, `LLAMA_TEMPERATURE`)
-- [ ] Grow the existing readiness probe (`check_llama_server`, wired into startup and `/health` in Phase 3) into the full client, so a down server degrades processing without blocking transcription
-- [ ] Test with multiple GGUF models and document quality differences in README
+- [x] Run `llama-server` (from `C:\llama.cpp`) with a GGUF model — e.g. `llama-server -hf <user>/<repo-GGUF> --port 8080 --jinja` or `llama-server -m <path-to-model.gguf> --port 8080 --jinja` — reusing the model already downloaded for other projects rather than fetching a new one
+- [x] Write `backend/llm.py` talking to llama-server's OpenAI-compatible `/v1/chat/completions`, using JSON-schema constrained output (`response_format: { "type": "json_schema", ... }`, backed by llama.cpp's GBNF grammars)
+- [x] Design and test the core prompt (see Prompt Design section below)
+- [x] Add `/process` POST endpoint — accept a Transcript, return a **Draft**; never write to disk
+- [x] Validate the response against the Pydantic schema
+- [x] On validation failure, retry **once** with a repair prompt, then fail with a clear error
+- [x] On failure, keep the Transcript in the Draft so the user never loses a transcription
+- [x] Return `{ "error": { "code": "...", "message": "...", "retryable": true } }` for failures: `503 LLM_UNAVAILABLE`, `502 PROCESSING_FAILED` after repair, or `504 PROCESSING_TIMEOUT`
+- [x] Enforce one 120-second total `/process` deadline, including the optional repair attempt; make failures user-retryable without exposing raw provider errors or returning a partial Draft
+- [x] Return the complete object — no streaming (parsing partial JSON isn't worth the complexity)
+- [x] Make the llama-server URL, model, and temperature configurable via `.env` (`LLAMA_SERVER_URL`, `LLAMA_MODEL`, `LLAMA_TEMPERATURE`)
+- [x] Grow the existing readiness probe (`check_llama_server`, wired into startup and `/health` in Phase 3) into the full client, so a down server degrades processing without blocking transcription
+- [x] Test with multiple GGUF models and document quality differences in README
 
 ### Prompt Design
 
-- [ ] **Single structured prompt** returning one JSON object — not separate calls per field
-- [ ] **System prompt** establishing a thoughtful, non-judgmental journaling assistant persona
-- [ ] **Summarization** — condense rambling thoughts into a clean, first-person paragraph
-- [ ] **Title generation** — a short, meaningful title (max 10 words)
-- [ ] **Mood detection** — constrained to the fixed enum; reject anything outside it
-- [ ] **Tag extraction** — 3–5 lowercase topic tags
-- [ ] Pass the author's existing tags into the prompt as preferred vocabulary, to stop `mental health` / `mental-health` / `wellbeing` drift
-- [ ] **Action items** — extract any tasks or commitments mentioned (may be empty)
+- [x] **Single structured prompt** returning one JSON object — not separate calls per field
+- [x] **System prompt** establishing a thoughtful, non-judgmental journaling assistant persona
+- [x] **Summarization** — condense rambling thoughts into a clean, first-person paragraph
+- [x] **Title generation** — a short, meaningful title (max 10 words)
+- [x] **Mood detection** — constrained to the fixed enum; reject anything outside it
+- [x] **Tag extraction** — 3–5 lowercase topic tags
+- [x] Pass the author's existing tags into the prompt as preferred vocabulary, to stop `mental health` / `mental-health` / `wellbeing` drift
+- [x] **Action items** — extract any tasks or commitments mentioned (may be empty)
 
 ---
 
