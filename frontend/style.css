@@ -465,6 +465,25 @@ audio {
   background: linear-gradient(145deg, rgb(44 48 49 / 48%), rgb(12 18 24 / 22%));
 }
 
+.draft-commit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.draft-message {
+  min-height: 16px;
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.draft-message[data-error="true"] {
+  color: #efa099;
+}
+
 .draft-panel h3 {
   margin: 18px 0 8px;
   color: var(--ink);

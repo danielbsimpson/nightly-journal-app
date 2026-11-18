@@ -24,6 +24,11 @@
   const draftTags = document.querySelector("#draft-tags");
   const draftActions = document.querySelector("#draft-actions");
   const draftActionItems = document.querySelector("#draft-action-items");
+  const draftCommitActions = document.querySelector("#draft-commit-actions");
+  const saveEntryButton = document.querySelector("#save-entry-button");
+  const discardDraftButton = document.querySelector("#discard-draft-button");
+  const draftMessage = document.querySelector("#draft-message");
+  const draftEyebrow = draftPanel.querySelector(".eyebrow");
   const healthMessage = document.querySelector("#health-message");
   const transcriptionIndicator = document.querySelector("#transcription-indicator");
   const processingIndicator = document.querySelector("#processing-indicator");
@@ -46,6 +51,10 @@
   let processingInProgress = false;
   let transcriptionInProgress = false;
   let microphoneRequestInProgress = false;
+  let savingInProgress = false;
+  let currentDraft = null;
+  let draftSaved = false;
+  let audioDurationSeconds = null;
 
   // Hard ceiling matching the backend's 600-second limit. The browser stops
   // capture here; the backend's measured duration remains authoritative.
@@ -77,6 +86,7 @@
     recordButton.disabled = !isRecording && (
       !transcriptionReady
       || Boolean(recordingBlob)
+      || (currentDraft !== null && !draftSaved)
       || processingInProgress
       || transcriptionInProgress
       || microphoneRequestInProgress
@@ -95,7 +105,14 @@
     processButton.disabled = !transcriptText.value.trim()
       || !processingReady
       || transcriptionInProgress
-      || processingInProgress;
+      || processingInProgress
+      || (currentDraft !== null && !draftSaved);
+    saveEntryButton.disabled = !currentDraft
+      || draftSaved
+      || savingInProgress
+      || !Number.isFinite(audioDurationSeconds)
+      || audioDurationSeconds <= 0;
+    discardDraftButton.disabled = !currentDraft || draftSaved || savingInProgress;
   }
 
   function formatTime(totalSeconds) {
@@ -232,6 +249,7 @@
     releaseRecordingUrl();
     recordingBlob = null;
     audioChunks = [];
+    audioDurationSeconds = null;
     mediaRecorder = null;
     preview.removeAttribute("src");
     preview.load();
@@ -258,6 +276,12 @@
     draftTags.replaceChildren();
     draftActionItems.replaceChildren();
     draftActions.hidden = true;
+    draftCommitActions.hidden = true;
+    draftMessage.textContent = "";
+    draftMessage.dataset.error = "false";
+    currentDraft = null;
+    draftSaved = false;
+    audioDurationSeconds = null;
     measuredDuration.textContent = "";
     transcriptDuration.textContent = "";
     setProcessingMessage("");
@@ -269,6 +293,12 @@
   }
 
   function renderDraft(draft) {
+    currentDraft = draft;
+    draftSaved = false;
+    draftEyebrow.textContent = "Not saved";
+    draftCommitActions.hidden = false;
+    draftMessage.textContent = "";
+    draftMessage.dataset.error = "false";
     draftHeading.textContent = draft.title;
     draftSummary.textContent = draft.summary;
     draftMood.textContent = `Mood: ${draft.mood}`;
@@ -467,6 +497,7 @@
       const durationText = Number.isFinite(duration) && duration >= 0
         ? formatMeasuredDuration(duration)
         : "";
+      audioDurationSeconds = Number.isFinite(duration) && duration > 0 ? duration : null;
       measuredDuration.textContent = durationText;
       transcriptDuration.textContent = durationText;
       releaseRecordingUrl();
@@ -540,6 +571,73 @@
     }
   }
 
+  async function saveDraft() {
+    if (!currentDraft || draftSaved || savingInProgress) {
+      return;
+    }
+
+    if (!transcriptText.value.trim() || !Number.isFinite(audioDurationSeconds)) {
+      draftMessage.textContent = "The Transcript or measured Recording duration is unavailable.";
+      draftMessage.dataset.error = "true";
+      return;
+    }
+
+    savingInProgress = true;
+    draftMessage.textContent = "Saving your Entry…";
+    draftMessage.dataset.error = "false";
+    updateControls();
+
+    try {
+      const response = await fetch("/entries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...currentDraft,
+          raw_transcript: transcriptText.value,
+          audio_duration_seconds: audioDurationSeconds,
+        }),
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        const detail = typeof result.detail === "string"
+          ? result.detail
+          : `Saving failed (HTTP ${response.status}).`;
+        throw new Error(detail);
+      }
+      if (!result || typeof result.id !== "string") {
+        throw new Error("The journal returned an invalid saved Entry.");
+      }
+
+      draftSaved = true;
+      draftEyebrow.textContent = "Saved entry";
+      draftCommitActions.hidden = true;
+      draftMessage.textContent = "Entry saved to your journal.";
+      setProcessingMessage("Entry saved to your journal.");
+    } catch (error) {
+      draftMessage.textContent = error.message || "Saving failed. Please try again.";
+      draftMessage.dataset.error = "true";
+    } finally {
+      savingInProgress = false;
+      updateControls();
+    }
+  }
+
+  function discardDraft() {
+    if (!currentDraft || draftSaved || savingInProgress) {
+      return;
+    }
+
+    currentDraft = null;
+    draftSaved = false;
+    draftPanel.hidden = true;
+    draftMessage.textContent = "";
+    draftMessage.dataset.error = "false";
+    draftCommitActions.hidden = true;
+    setProcessingMessage("Draft discarded. It was not saved.");
+    updateControls();
+  }
+
   async function loadHealth() {
     try {
       const response = await fetch("/health", { headers: { Accept: "application/json" } });
@@ -599,12 +697,18 @@
 
   transcribeButton.addEventListener("click", transcribeRecording);
   processButton.addEventListener("click", processTranscript);
+  saveEntryButton.addEventListener("click", saveDraft);
+  discardDraftButton.addEventListener("click", discardDraft);
   window.addEventListener("resize", resizeWaveform);
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("beforeunload", (event) => {
     stopTimer();
     stopWaveform();
     stopTracks();
     releaseRecordingUrl();
+    if (currentDraft && !draftSaved) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
   });
 
   resizeWaveform();

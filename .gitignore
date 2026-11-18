@@ -18,6 +18,10 @@ node_modules/
 *.m4a
 *.ogg
 
+# Development caches
+.pytest_cache/
+.ruff_cache/
+
 # Journal entries are personal data — never commit them.
 # The folders themselves are tracked so a fresh clone has somewhere to write.
 journals/*

@@ -9,6 +9,7 @@ real filesystem through the endpoint.
 
 from __future__ import annotations
 
+import json
 import os
 
 from fastapi.testclient import TestClient
@@ -270,3 +271,100 @@ def test_process_never_leaks_raw_provider_errors(monkeypatch):
     response = client.post("/process", json={"transcript": "Today was tough..."})
 
     assert "ggml-cuda" not in response.text
+
+
+ENTRY_PAYLOAD = {
+    "title": "A Quiet Evening",
+    "summary": "I took time to reflect on the day.",
+    "mood": "reflective",
+    "tags": ["reflection", "work", "rest"],
+    "action_items": [],
+    "raw_transcript": "I took time to reflect on the day.",
+    "audio_duration_seconds": 12.5,
+}
+
+
+def test_create_entry_persists_a_complete_entry_in_an_isolated_journal(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    client = _client(
+        monkeypatch,
+        transcriber=_FakeTranscriber(),
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    response = client.post("/entries", json=ENTRY_PAYLOAD)
+
+    assert response.status_code == 201
+    entry = response.json()
+    assert entry["id"]
+    assert entry["created_at"].endswith("Z")
+    assert entry["edited_at"] is None
+    assert entry["raw_transcript"] == ENTRY_PAYLOAD["raw_transcript"]
+    assert entry["audio_duration_seconds"] == ENTRY_PAYLOAD["audio_duration_seconds"]
+    saved_files = list(journals_dir.glob("*.json"))
+    assert len(saved_files) == 1
+    assert saved_files[0].name.startswith("20")  # UTC creation date
+    assert "_a-quiet-evening_" in saved_files[0].name
+    assert saved_files[0].name.endswith(f"_{entry['id'][:8]}.json")
+    assert json.loads(saved_files[0].read_text(encoding="utf-8")) == entry
+    assert (journals_dir / ".trash").is_dir()
+
+
+def test_create_entry_rejects_invalid_input_without_persisting(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    client = _client(
+        monkeypatch,
+        transcriber=_FakeTranscriber(),
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    response = client.post(
+        "/entries",
+        json={**ENTRY_PAYLOAD, "mood": "unknown", "audio_duration_seconds": 0},
+    )
+
+    assert response.status_code == 422
+    assert not journals_dir.exists()
+
+
+def test_create_entry_rejects_blank_transcript(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    client = _client(
+        monkeypatch,
+        transcriber=_FakeTranscriber(),
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    response = client.post("/entries", json={**ENTRY_PAYLOAD, "raw_transcript": "  "})
+
+    assert response.status_code == 422
+    assert not journals_dir.exists()
+
+
+def test_startup_creates_journal_and_trash_directories(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        assert client.get("/health").status_code == 200
+
+    assert journals_dir.is_dir()
+    assert (journals_dir / ".trash").is_dir()
+
+
+def test_root_serves_the_frontend_from_the_api_origin(monkeypatch):
+    client = _client(monkeypatch, transcriber=_FakeTranscriber())
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "Nightly Journal" in response.text

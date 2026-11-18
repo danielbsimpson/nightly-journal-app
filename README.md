@@ -72,7 +72,7 @@ nightly-journal-app/
 │   ├── main.py             # FastAPI app + route definitions
 │   ├── stt.py              # faster-whisper transcription
 │   ├── llm.py              # llama.cpp client (summarize, tag, mood)
-│   ├── journal.py          # Entry CRUD and file storage
+│   ├── journal.py          # Entry JSON persistence
 │   ├── index.py            # In-memory entry index, built at startup
 │   └── models.py           # Pydantic schemas
 ├── journals/               # Your entries live here (gitignored)
@@ -81,7 +81,11 @@ nightly-journal-app/
 ├── docs/
 │   └── adr/                # Architecture decision records
 ├── scripts/
-│   └── setup.sh
+│   ├── setup.sh
+│   ├── setup.ps1
+│   ├── dev.ps1
+│   └── clean.py
+├── Makefile
 ├── .env.example
 ├── requirements.txt
 ├── GLOSSARY.md             # Project vocabulary — read this first
@@ -127,26 +131,39 @@ A quick way to repeat the comparison with whatever llama-server is running: `pyt
 git clone https://github.com/danielbsimpson/nightly-journal-app.git
 cd nightly-journal-app
 
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-
-pip install -r requirements.txt
+# macOS / Linux
+sh scripts/setup.sh
 ```
+
+On Windows PowerShell, run `.\scripts\setup.ps1`. The setup script creates a
+virtual environment, installs the Python dependencies, creates `journals/` and
+`journals/.trash/`, and checks whether `llama-server` is on `PATH`. Missing
+llama-server is reported as a warning; the backend remains available in a
+degraded state until it is started.
 
 ### 3. Configure
 
 ```bash
+# macOS / Linux
 cp .env.example .env
-# Edit .env — set your model names, ports, etc.
 ```
+
+On Windows PowerShell, use `Copy-Item .env.example .env`. Edit `.env` to set
+your model names and ports.
 
 ### 4. Start the backend
 
 ```bash
-uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+# macOS / Linux
+make backend
+
+# Windows PowerShell
+.\scripts\dev.ps1 backend
 ```
 
-The Whisper model loads at startup, so a bad model name or a broken CUDA install fails here — before you've spoken into a microphone, rather than after.
+The backend attempts to load Whisper at startup and clearly logs failures while
+remaining responsive in a degraded state. llama-server is checked separately;
+its absence does not prevent transcription.
 
 ### 5. Check everything is wired up
 
@@ -156,7 +173,7 @@ curl http://localhost:8000/health
 
 This returns HTTP 200 whenever the API is responsive and reports stage-specific readiness. `status` is `ready` when both stages are available and `degraded` otherwise; `transcription.ready` includes the actual Whisper device, while `processing.ready` reports llama-server availability. The frontend enables recording/transcription when transcription is ready and processing only when processing is ready.
 
-llama-server reachability is checked at startup and again for each `/health` request, with a 2-second timeout. If llama-server is unavailable, the backend still starts and reports degraded readiness; only processing is unavailable. Whisper startup failures remain fatal.
+llama-server reachability is checked at startup and again for each `/health` request, with a 2-second timeout. If llama-server is unavailable, the backend still starts and reports degraded readiness; only processing is unavailable. Whisper startup failures are logged and also leave the API responsive in a degraded state.
 
 ```json
 {
@@ -168,16 +185,16 @@ llama-server reachability is checked at startup and again for each `/health` req
 
 ### 6. Open the frontend
 
-```bash
-# Serve via FastAPI static files (once the backend is available):
-open http://localhost:8000
+The frontend and API are served from the same origin. Run `make frontend`
+(macOS/Linux) or `.\scripts\dev.ps1 frontend` (Windows PowerShell), then open
+<http://127.0.0.1:8000>.
 
-# Static UI preview only; API calls need the backend's same origin:
-python -m http.server 8080 --directory frontend
-# Then open http://localhost:8080
-```
-
-The standalone server previews the UI, but its `/health`, `/transcribe`, and `/process` requests require the API to be served from the same origin; interactive recording becomes available when the backend serves the frontend. The recording page checks `/health` when it loads and keeps recording and transcription disabled unless `transcription.ready` is true. Transcript processing is separately disabled unless `processing.ready` is true, so an unavailable llama-server does not prevent recording. Microphone access requires `localhost` or HTTPS; audio remains in memory until you choose to send it to `/transcribe`.
+The recording page checks `/health` when it loads and keeps recording and
+transcription disabled unless `transcription.ready` is true. Transcript
+processing is separately disabled unless `processing.ready` is true, so an
+unavailable llama-server does not prevent recording. Microphone access requires
+`localhost` or HTTPS; audio remains in memory until you choose to send it to
+`/transcribe`.
 
 ---
 
@@ -413,12 +430,27 @@ Issues and PRs welcome. Please open an issue before starting significant work. K
 Read [GLOSSARY.md](./GLOSSARY.md) before contributing — terms like *entry*, *draft*, *transcript*, and *journal day* have precise meanings here, and the code is expected to use them consistently. Decisions that would be surprising without context are recorded in [docs/adr/](./docs/adr/).
 
 ```bash
-# Backend dev
-uvicorn backend.main:app --reload
-
-# Lint
-pip install ruff && ruff check backend/
+# macOS / Linux (after setup)
+make start     # Run the local app without reload
+make backend   # Run FastAPI with reload (also serves the frontend)
+make frontend # Same-origin frontend and API, with reload
+make clean    # Remove generated Python/test/lint caches; journals are untouched
 ```
+
+```powershell
+# Windows PowerShell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m ruff check backend/
+```
+
+On Windows PowerShell, use `.\scripts\dev.ps1 start`, `.\scripts\dev.ps1 backend`,
+`.\scripts\dev.ps1 frontend`, or `.\scripts\dev.ps1 clean` for the matching
+Makefile targets. On macOS/Linux, install developer dependencies and run tests
+with `.venv/bin/python -m pip install -r requirements-dev.txt`,
+`.venv/bin/python -m pytest`, and `.venv/bin/python -m ruff check backend/`.
+All launch paths bind to `127.0.0.1` by default; do not expose the unauthenticated
+journal API to a network interface.
 
 ---
 

@@ -11,7 +11,9 @@ yet committed. It lives only in the browser until saved via ``POST /entries``.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from enum import Enum
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -67,3 +69,28 @@ class Draft(BaseModel):
     @classmethod
     def _lowercase_tags(cls, tags: list[str]) -> list[str]:
         return [tag.lower() for tag in tags]
+
+
+class EntryCreate(Draft):
+    """A reviewed Draft submitted for durable storage."""
+
+    raw_transcript: str = Field(min_length=1)
+    audio_duration_seconds: float = Field(gt=0, allow_inf_nan=False)
+
+    @field_validator("raw_transcript")
+    @classmethod
+    def _transcript_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
+class Entry(EntryCreate):
+    """A saved Entry with server-generated identity and timestamps."""
+
+    id: UUID = Field(default_factory=uuid4)
+    # datetime.UTC is unavailable on the documented Python 3.10 minimum.
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)  # noqa: UP017
+    )
+    edited_at: datetime | None = None

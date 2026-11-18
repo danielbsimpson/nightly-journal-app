@@ -24,9 +24,11 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.config import Settings, get_settings
+from backend.journal import initialize_journal_directories, save_entry
 from backend.llm import (
     LLMUnavailableError,
     ProcessingFailedError,
@@ -34,7 +36,7 @@ from backend.llm import (
     check_llama_server,
     process_transcript,
 )
-from backend.models import Draft
+from backend.models import Draft, Entry, EntryCreate
 from backend.stt import (
     AudioTooLongError,
     AudioTooShortError,
@@ -102,6 +104,7 @@ def _load_transcriber(settings: Settings) -> Transcriber | None:
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     settings = app.state.settings
+    initialize_journal_directories(Path(settings.journals_dir))
     app.state.transcriber = _load_transcriber(settings)
     if check_llama_server(settings.llama_server_url):
         logger.info("llama-server is reachable at %s.", settings.llama_server_url)
@@ -191,6 +194,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=status,
                 content={"error": {"code": code, "message": message, "retryable": True}},
             )
+
+    @app.post("/entries", response_model=Entry, status_code=201)
+    def create_entry(request: EntryCreate) -> Entry:
+        entry = Entry(**request.model_dump())
+        try:
+            return save_entry(entry, Path(app.state.settings.journals_dir))
+        except OSError as error:
+            logger.exception("Could not save Entry %s.", entry.id)
+            raise HTTPException(
+                status_code=500,
+                detail="The Entry could not be saved to the journal.",
+            ) from error
+
+    frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
+    app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")
 
     return app
 
