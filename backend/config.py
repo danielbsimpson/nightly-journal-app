@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The browser stops capture at 10 minutes; the backend treats its own measurement
@@ -40,7 +41,7 @@ class Settings(BaseSettings):
     retain_audio: bool = False
 
     # ─── Journaling ──────────────────────────────────────────────────────
-    day_boundary_hour: int = 4
+    day_boundary_hour: int = Field(default=4, ge=0, le=23)
 
     # ─── Backend ─────────────────────────────────────────────────────────
     backend_host: str = "127.0.0.1"

@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from backend import llm, main, stt
 from backend.config import Settings
 from backend.models import Draft
+
+_UTC = timezone.utc  # noqa: UP017
 
 
 class _FakeTranscriber:
@@ -368,3 +372,211 @@ def test_root_serves_the_frontend_from_the_api_origin(monkeypatch):
 
     assert response.status_code == 200
     assert "Nightly Journal" in response.text
+
+
+# ─── GET /entries & GET /entries/{id} ───────────────────────────────────
+
+def _write_entry_file(journals_dir, *, created_at, title, mood="reflective", tags=None, filename=None):
+    journals_dir.mkdir(parents=True, exist_ok=True)
+    entry_id = uuid4()
+    entry_data = {
+        "id": str(entry_id),
+        "created_at": created_at.astimezone(_UTC).isoformat().replace("+00:00", "Z"),
+        "edited_at": None,
+        "title": title,
+        "summary": f"Summary for {title}.",
+        "mood": mood,
+        "tags": tags or ["reflection", "work", "rest"],
+        "action_items": ["Follow up tomorrow"],
+        "raw_transcript": f"Verbatim words for {title}.",
+        "audio_duration_seconds": 18.5,
+    }
+    name = filename or f"{created_at:%Y-%m-%d}_entry_{str(entry_id)[:8]}.json"
+    (journals_dir / name).write_text(json.dumps(entry_data, indent=2), encoding="utf-8")
+    return entry_data
+
+
+def test_startup_rebuilds_index_and_lists_entry_metadata_newest_first(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    older = _write_entry_file(
+        journals_dir,
+        created_at=datetime(2026, 11, 16, 20, 0, tzinfo=_UTC),
+        title="Earlier Reflection",
+        mood="grateful",
+        tags=["gratitude", "family", "evening"],
+    )
+    newer = _write_entry_file(
+        journals_dir,
+        created_at=datetime(2026, 11, 17, 21, 30, tzinfo=_UTC),
+        title="Later Reflection",
+        mood="anxious",
+        tags=["work", "focus", "sleep"],
+    )
+    _write_entry_file(
+        journals_dir / ".trash",
+        created_at=datetime(2026, 11, 18, 12, 0, tzinfo=_UTC),
+        title="Trashed Reflection",
+    )
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        response = client.get("/entries")
+
+    assert response.status_code == 200
+    items = response.json()
+    assert [item["id"] for item in items] == [newer["id"], older["id"]]
+    assert items[0]["title"] == "Later Reflection"
+    assert items[0]["mood"] == "anxious"
+    assert items[0]["valence"] == -1
+    assert items[0]["tags"] == ["work", "focus", "sleep"]
+    assert items[0]["journal_day"]
+    assert "raw_transcript" not in items[0]
+    assert "summary" not in items[0]
+    assert "action_items" not in items[0]
+
+
+def test_create_entry_updates_in_memory_index_for_listing(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        assert client.get("/entries").json() == []
+        created = client.post("/entries", json=ENTRY_PAYLOAD).json()
+        listed = client.get("/entries").json()
+
+    assert len(listed) == 1
+    assert listed[0]["id"] == created["id"]
+    assert listed[0]["title"] == ENTRY_PAYLOAD["title"]
+    assert "raw_transcript" not in listed[0]
+
+
+def test_get_entry_resolves_full_entry_by_id_independent_of_filename_slug(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    entry_id = uuid4()
+    created_at = datetime(2026, 11, 17, 22, 15, tzinfo=_UTC)
+    entry_data = {
+        "id": str(entry_id),
+        "created_at": created_at.isoformat().replace("+00:00", "Z"),
+        "edited_at": None,
+        "title": "Renamed After Saving",
+        "summary": "A clear summary of the evening.",
+        "mood": "hopeful",
+        "tags": ["clarity", "work", "evening"],
+        "action_items": ["Sketch tomorrow's plan"],
+        "raw_transcript": "These are the exact spoken words.",
+        "audio_duration_seconds": 32.0,
+    }
+    journals_dir.mkdir(parents=True, exist_ok=True)
+    drifted_file = journals_dir / f"2026-11-17_original-slug_{str(entry_id)[:8]}.json"
+    drifted_file.write_text(json.dumps(entry_data, indent=2), encoding="utf-8")
+
+    client = _client(
+        monkeypatch,
+        transcriber=_FakeTranscriber(),
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    response = client.get(f"/entries/{entry_id}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == str(entry_id)
+    assert body["title"] == "Renamed After Saving"
+    assert body["raw_transcript"] == "These are the exact spoken words."
+    assert body["summary"] == "A clear summary of the evening."
+    assert body["action_items"] == ["Sketch tomorrow's plan"]
+    assert body["valence"] == 1
+    assert body["journal_day"]
+
+    missing = client.get(f"/entries/{uuid4()}")
+    assert missing.status_code == 404
+
+
+def test_journal_day_buckets_0040_local_entry_to_previous_day_under_default_boundary(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    # Build timestamps in the host's local timezone so the test holds in any zone.
+    late_night_local = datetime(2026, 11, 18, 0, 40).astimezone()
+    after_boundary_local = datetime(2026, 11, 18, 4, 0).astimezone()
+
+    late_entry = _write_entry_file(
+        journals_dir,
+        created_at=late_night_local,
+        title="Late Night Thoughts",
+    )
+    morning_entry = _write_entry_file(
+        journals_dir,
+        created_at=after_boundary_local,
+        title="Early Morning Start",
+    )
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    default_client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir), day_boundary_hour=4),
+    )
+
+    with default_client:
+        items = default_client.get("/entries").json()
+        detail = default_client.get(f"/entries/{late_entry['id']}").json()
+
+    by_id = {item["id"]: item for item in items}
+    assert by_id[late_entry["id"]]["journal_day"] == "2026-11-17"
+    assert by_id[morning_entry["id"]]["journal_day"] == "2026-11-18"
+    assert detail["journal_day"] == "2026-11-17"
+
+    midnight_client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir), day_boundary_hour=0),
+    )
+    with midnight_client:
+        re_bucketed = {
+            item["id"]: item for item in midnight_client.get("/entries").json()
+        }
+
+    assert re_bucketed[late_entry["id"]]["journal_day"] == "2026-11-18"
+    assert re_bucketed[morning_entry["id"]]["journal_day"] == "2026-11-18"
+
+
+def test_startup_skips_corrupted_entry_files_when_rebuilding_index(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    valid = _write_entry_file(
+        journals_dir,
+        created_at=datetime(2026, 11, 17, 20, 0, tzinfo=_UTC),
+        title="Valid Entry",
+    )
+    (journals_dir / "2026-11-17_corrupted_deadbeef.json").write_text(
+        "{not valid json", encoding="utf-8"
+    )
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        items = client.get("/entries").json()
+
+    assert [item["id"] for item in items] == [valid["id"]]

@@ -11,11 +11,11 @@ yet committed. It lives only in the browser until saved via ``POST /entries``.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 
 class Mood(str, Enum):
@@ -94,3 +94,32 @@ class Entry(EntryCreate):
         default_factory=lambda: datetime.now(timezone.utc)  # noqa: UP017
     )
     edited_at: datetime | None = None
+
+
+class EntryMetadata(BaseModel):
+    """Lightweight Entry representation returned by ``GET /entries``."""
+
+    id: UUID
+    created_at: datetime
+    edited_at: datetime | None = None
+    journal_day: date
+    title: str
+    mood: Mood
+    tags: list[str]
+    audio_duration_seconds: float
+
+    @computed_field
+    @property
+    def valence(self) -> int:
+        return self.mood.valence
+
+
+class EntryDetail(Entry):
+    """Full Entry returned by ``GET /entries/{id}`` with derived Journal Day."""
+
+    journal_day: date
+
+    @computed_field
+    @property
+    def valence(self) -> int:
+        return self.mood.valence

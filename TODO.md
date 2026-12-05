@@ -135,12 +135,12 @@ nightly-journal-app/
   - `audio_duration_seconds` (measured by the backend)
 - [ ] Write `backend/journal.py` with save, load, list, delete functions
 - [x] Store entries as `journals/YYYY-MM-DD_slug_ab12cd34.json`, where the suffix is the first 8 chars of the uuid ([ADR 0001](./docs/adr/0001-entry-filename-identity.md))
-- [ ] Resolve an Entry by ID via directory glob on that suffix — no index file
-- [ ] Build an in-memory index at startup by parsing every file once; update it on write
-- [ ] Implement Journal Day bucketing from `DAY_BOUNDARY_HOUR` in local time ([ADR 0002](./docs/adr/0002-journal-day-boundary.md))
+- [x] Resolve an Entry by ID via directory glob on that suffix — no index file
+- [x] Build an in-memory index at startup by parsing every file once; update it on write
+- [x] Implement Journal Day bucketing from `DAY_BOUNDARY_HOUR` in local time ([ADR 0002](./docs/adr/0002-journal-day-boundary.md))
 - [x] Add `POST /entries` — commit a reviewed Draft to disk
-- [ ] Add `/entries` GET endpoint — return list of all entries (metadata only, served from the index)
-- [ ] Add `/entries/{id}` GET endpoint — return full entry by ID
+- [x] Add `/entries` GET endpoint — return list of all entries (metadata only, served from the index)
+- [x] Add `/entries/{id}` GET endpoint — return full entry by ID
 - [ ] Add `/entries/{id}` DELETE endpoint — move the file to `journals/.trash/`, don't unlink
 - [ ] Add `/entries/{id}` PATCH endpoint — allow editing title, summary, mood, tags, action items
 - [ ] Reject PATCH attempts on `raw_transcript`, `id`, `created_at`, `audio_duration_seconds`
@@ -153,21 +153,21 @@ nightly-journal-app/
 
 ### MVP slice
 
-- [ ] Build main layout: sidebar (entry list) + main panel (record / view entry)
+- [x] Build main layout: sidebar (entry list) + main panel (record / view entry)
 - [ ] **Recording panel:**
   - [ ] Record button with animated state (idle → recording → processing)
   - [ ] Display the Transcript once Whisper returns it
   - [ ] Show the Draft once processing completes
   - [x] "Save entry" and "Discard" buttons — Save calls `POST /entries`
   - [x] Warn before navigating away with an unsaved Draft (it lives only in memory)
-- [ ] **Entry list (sidebar):**
-  - [ ] Show title, Journal Day, mood indicator, and tags per entry
-  - [ ] Group by Journal Day; sort by most recent
+- [x] **Entry list (sidebar):**
+  - [x] Show title, Journal Day, mood indicator, and tags per entry
+  - [x] Group by Journal Day; sort by most recent
 - [ ] **Entry detail view:**
-  - [ ] Display title, date, mood, tags, and summary
-  - [ ] Collapsible section to show the raw Transcript
+  - [x] Display title, date, mood, tags, and summary
+  - [x] Collapsible section to show the raw Transcript
   - [ ] Delete button with confirmation
-- [ ] Responsive layout — works well on both desktop and tablet
+- [x] Responsive layout — works well on both desktop and tablet
 
 ### Post-MVP
 
@@ -208,7 +208,7 @@ nightly-journal-app/
 - [x] Serve frontend via FastAPI static files or a separate `live-server`
 - [ ] Write at least one full-pipeline integration test: record audio → transcribe → process → save → retrieve, injecting fake Whisper and llama.cpp dependencies
 - [ ] Keep routine API/pipeline tests independent of model downloads and services; add an opt-in live smoke test using a short audio fixture and fixed transcript, asserting non-empty transcription and a schema-valid Draft
-- [ ] Add a test that a Journal Day boundary case (00:40 entry) buckets to the previous day
+- [x] Add a test that a Journal Day boundary case (00:40 entry) buckets to the previous day
 - [ ] Add basic input validation and error handling throughout the API
 - [x] Lint with `ruff check backend/`
 

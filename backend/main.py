@@ -21,6 +21,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
@@ -28,7 +29,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.config import Settings, get_settings
-from backend.journal import initialize_journal_directories, save_entry
+from backend.index import EntryIndex
+from backend.journal import (
+    initialize_journal_directories,
+    journal_day_for,
+    load_entry,
+    save_entry,
+)
 from backend.llm import (
     LLMUnavailableError,
     ProcessingFailedError,
@@ -36,7 +43,7 @@ from backend.llm import (
     check_llama_server,
     process_transcript,
 )
-from backend.models import Draft, Entry, EntryCreate
+from backend.models import Draft, Entry, EntryCreate, EntryDetail, EntryMetadata
 from backend.stt import (
     AudioTooLongError,
     AudioTooShortError,
@@ -104,7 +111,10 @@ def _load_transcriber(settings: Settings) -> Transcriber | None:
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     settings = app.state.settings
-    initialize_journal_directories(Path(settings.journals_dir))
+    journals_dir = Path(settings.journals_dir)
+    initialize_journal_directories(journals_dir)
+    count = app.state.entry_index.rebuild(journals_dir)
+    logger.info("Indexed %d journal entries from %s.", count, journals_dir)
     app.state.transcriber = _load_transcriber(settings)
     if check_llama_server(settings.llama_server_url):
         logger.info("llama-server is reachable at %s.", settings.llama_server_url)
@@ -122,6 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Voice Journal", lifespan=_lifespan)
     app.state.settings = settings
     app.state.transcriber = None
+    app.state.entry_index = EntryIndex()
 
     @app.get("/health")
     def health() -> dict:
@@ -195,17 +206,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 content={"error": {"code": code, "message": message, "retryable": True}},
             )
 
+    @app.get("/entries", response_model=list[EntryMetadata])
+    def list_entries() -> list[EntryMetadata]:
+        return app.state.entry_index.list_entries(
+            day_boundary_hour=app.state.settings.day_boundary_hour
+        )
+
+    @app.get("/entries/{entry_id}", response_model=EntryDetail)
+    def get_entry(entry_id: UUID) -> EntryDetail:
+        entry = load_entry(entry_id, Path(app.state.settings.journals_dir))
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Entry not found.")
+        return EntryDetail(
+            **entry.model_dump(),
+            journal_day=journal_day_for(
+                entry.created_at,
+                app.state.settings.day_boundary_hour,
+            ),
+        )
+
     @app.post("/entries", response_model=Entry, status_code=201)
     def create_entry(request: EntryCreate) -> Entry:
         entry = Entry(**request.model_dump())
         try:
-            return save_entry(entry, Path(app.state.settings.journals_dir))
+            saved = save_entry(entry, Path(app.state.settings.journals_dir))
         except OSError as error:
             logger.exception("Could not save Entry %s.", entry.id)
             raise HTTPException(
                 status_code=500,
                 detail="The Entry could not be saved to the journal.",
             ) from error
+        app.state.entry_index.add(saved)
+        return saved
 
     frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
     app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")

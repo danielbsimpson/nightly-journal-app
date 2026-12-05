@@ -25,7 +25,25 @@
         </p>
       </header>
 
-      <section class="journal-card" aria-labelledby="page-title">
+      <div class="journal-workspace">
+        <aside class="entries-sidebar" aria-labelledby="entries-heading">
+          <div class="sidebar-header">
+            <div>
+              <p class="eyebrow">Archive</p>
+              <h2 id="entries-heading">Entries</h2>
+            </div>
+            <button class="text-button new-entry-button" id="new-entry-button" type="button">
+              + New entry
+            </button>
+          </div>
+          <p class="entries-status" id="entries-status" role="status" aria-live="polite">
+            Loading entries…
+          </p>
+          <div class="entries-list" id="entries-list" aria-label="Entries grouped by Journal Day"></div>
+        </aside>
+
+        <div class="journal-main">
+          <section class="journal-card" id="record-view" aria-labelledby="page-title">
         <div class="card-topline">
           <p class="eyebrow">A quiet moment for yourself</p>
           <p class="date-label" id="today-label"></p>
@@ -145,6 +163,44 @@
           <p class="draft-message" id="draft-message" role="status" aria-live="polite"></p>
         </section>
       </section>
+
+          <section class="journal-card entry-detail-card" id="entry-detail-view" aria-labelledby="detail-title" hidden>
+            <div class="card-topline">
+              <p class="eyebrow">Saved entry</p>
+              <button class="text-button" id="back-to-record-button" type="button">
+                Back to record
+              </button>
+            </div>
+
+            <p class="entry-detail-status" id="detail-message" role="status" aria-live="polite"></p>
+
+            <article class="entry-detail-body" id="detail-body">
+              <h1 id="detail-title"></h1>
+              <div class="entry-detail-meta">
+                <p class="detail-journal-day" id="detail-journal-day"></p>
+                <span class="mood-pill" id="detail-mood"></span>
+                <p class="detail-duration" id="detail-duration"></p>
+              </div>
+              <ul class="draft-tags detail-tags" id="detail-tags" aria-label="Entry tags"></ul>
+
+              <div class="detail-section">
+                <p class="eyebrow">Summary</p>
+                <p class="detail-summary" id="detail-summary"></p>
+              </div>
+
+              <div class="detail-section detail-actions" id="detail-actions" hidden>
+                <p class="eyebrow">Action items</p>
+                <ul id="detail-action-items"></ul>
+              </div>
+
+              <details class="transcript-disclosure" id="detail-transcript-disclosure">
+                <summary>Original Transcript</summary>
+                <p class="detail-transcript-text" id="detail-transcript"></p>
+              </details>
+            </article>
+          </section>
+        </div>
+      </div>
 
       <footer class="page-footer">
         <span>Made for honest, unhurried reflection.</span>

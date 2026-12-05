@@ -1,0 +1,82 @@
+"""Derived in-memory Entry index built from JSON files at startup.
+
+The files in ``journals/`` remain the single source of truth; this index holds
+only lightweight metadata in memory so listing Entries never re-reads every file
+or loads every Transcript.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from uuid import UUID
+
+from backend.journal import journal_day_for, load_all_entries
+from backend.models import Entry, EntryMetadata, Mood
+
+
+@dataclass(frozen=True)
+class _IndexedEntry:
+    id: UUID
+    created_at: datetime
+    edited_at: datetime | None
+    title: str
+    mood: Mood
+    tags: tuple[str, ...]
+    audio_duration_seconds: float
+
+    @classmethod
+    def from_entry(cls, entry: Entry) -> _IndexedEntry:
+        return cls(
+            id=entry.id,
+            created_at=entry.created_at,
+            edited_at=entry.edited_at,
+            title=entry.title,
+            mood=entry.mood,
+            tags=tuple(entry.tags),
+            audio_duration_seconds=entry.audio_duration_seconds,
+        )
+
+    def to_metadata(self, day_boundary_hour: int) -> EntryMetadata:
+        return EntryMetadata(
+            id=self.id,
+            created_at=self.created_at,
+            edited_at=self.edited_at,
+            journal_day=journal_day_for(self.created_at, day_boundary_hour),
+            title=self.title,
+            mood=self.mood,
+            tags=list(self.tags),
+            audio_duration_seconds=self.audio_duration_seconds,
+        )
+
+
+class EntryIndex:
+    """In-memory metadata index rebuilt at startup and updated on writes."""
+
+    def __init__(self) -> None:
+        self._entries: dict[UUID, _IndexedEntry] = {}
+
+    def rebuild(self, journals_dir: Path) -> int:
+        """Scan ``journals_dir`` and replace the in-memory index from disk."""
+
+        self._entries = {
+            entry.id: _IndexedEntry.from_entry(entry)
+            for entry in load_all_entries(journals_dir)
+        }
+        return len(self._entries)
+
+    def add(self, entry: Entry) -> None:
+        """Insert or update a single Entry's metadata in the index."""
+
+        self._entries[entry.id] = _IndexedEntry.from_entry(entry)
+
+    def list_entries(self, day_boundary_hour: int = 4) -> list[EntryMetadata]:
+        """Return Entry metadata ordered newest-first with derived Journal Days."""
+
+        ordered = sorted(
+            self._entries.values(),
+            key=lambda item: (item.created_at, str(item.id)),
+            reverse=True,
+        )
+        return [item.to_metadata(day_boundary_hour) for item in ordered]

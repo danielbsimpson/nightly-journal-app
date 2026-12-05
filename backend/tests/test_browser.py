@@ -1,0 +1,386 @@
+"""Browser-level acceptance tests for browsing Entries by Journal Day.
+
+Starts the real FastAPI app on a free localhost port with fake service
+dependencies and an isolated temporary journal directory, then drives headless
+Chrome/Edge over Chrome DevTools Protocol (CDP) to verify Author-facing list,
+Journal Day grouping, detail view, collapsible Transcript, and responsive
+desktop/tablet layouts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+import uvicorn
+import websockets
+
+from backend import main
+from backend.config import Settings
+
+_UTC = timezone.utc  # noqa: UP017
+
+
+def _find_browser() -> str | None:
+    candidates = [
+        shutil.which("chrome"),
+        shutil.which("google-chrome"),
+        shutil.which("chromium"),
+        shutil.which("chromium-browser"),
+        shutil.which("msedge"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _write_entry(
+    journals_dir: Path,
+    *,
+    created_at: datetime,
+    title: str,
+    mood: str,
+    tags: list[str],
+    summary: str,
+    raw_transcript: str,
+    action_items: list[str] | None = None,
+) -> dict:
+    journals_dir.mkdir(parents=True, exist_ok=True)
+    entry_id = uuid4()
+    payload = {
+        "id": str(entry_id),
+        "created_at": created_at.astimezone(_UTC).isoformat().replace("+00:00", "Z"),
+        "edited_at": None,
+        "title": title,
+        "summary": summary,
+        "mood": mood,
+        "tags": tags,
+        "action_items": action_items or [],
+        "raw_transcript": raw_transcript,
+        "audio_duration_seconds": 24.0,
+    }
+    filename = f"{created_at:%Y-%m-%d}_entry_{str(entry_id)[:8]}.json"
+    (journals_dir / filename).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return payload
+
+
+class _LiveServer:
+    def __init__(self, app) -> None:
+        self.port = _free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        config = uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=self.port,
+            log_level="error",
+            lifespan="on",
+        )
+        self._server = uvicorn.Server(config)
+        self._thread = threading.Thread(target=self._server.run, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                response = httpx.get(f"{self.url}/health", timeout=0.5)
+                if response.status_code == 200:
+                    return self
+            except httpx.HTTPError:
+                time.sleep(0.05)
+        raise RuntimeError("Live test server failed to become healthy.")
+
+    def __exit__(self, *args) -> None:
+        self._server.should_exit = True
+        self._thread.join(timeout=5.0)
+
+
+class _CDPPage:
+    def __init__(self, ws_url: str) -> None:
+        self._ws_url = ws_url
+        self._ws = None
+        self._next_id = 0
+
+    async def __aenter__(self):
+        self._ws = await websockets.connect(self._ws_url, max_size=4 * 1024 * 1024)
+        await self.send("Page.enable")
+        await self.send("Runtime.enable")
+        return self
+
+    async def __aexit__(self, *args) -> None:
+        if self._ws is not None:
+            await self._ws.close()
+
+    async def send(self, method: str, params: dict | None = None) -> dict:
+        self._next_id += 1
+        request_id = self._next_id
+        await self._ws.send(
+            json.dumps({"id": request_id, "method": method, "params": params or {}})
+        )
+        while True:
+            raw = await asyncio.wait_for(self._ws.recv(), timeout=10.0)
+            message = json.loads(raw)
+            if message.get("id") == request_id:
+                if "error" in message:
+                    raise RuntimeError(f"CDP {method} failed: {message['error']}")
+                return message.get("result", {})
+
+    async def evaluate(self, expression: str):
+        result = await self.send(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "awaitPromise": True,
+                "returnByValue": True,
+            },
+        )
+        if "exceptionDetails" in result:
+            raise AssertionError(f"JS exception: {result['exceptionDetails']}")
+        return result.get("result", {}).get("value")
+
+    async def set_viewport(self, width: int, height: int) -> None:
+        await self.send(
+            "Emulation.setDeviceMetricsOverride",
+            {
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": 1,
+                "mobile": False,
+            },
+        )
+
+    async def wait_for(self, predicate_js: str, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if await self.evaluate(predicate_js):
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"Timed out waiting for condition: {predicate_js}")
+
+
+class _HeadlessBrowser:
+    def __init__(self, executable: str) -> None:
+        self._executable = executable
+        self._port = _free_port()
+        self._profile_dir = tempfile.mkdtemp(prefix="journal-browser-test-")
+        self._process: subprocess.Popen | None = None
+
+    def __enter__(self) -> str:
+        self._process = subprocess.Popen(
+            [
+                self._executable,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                f"--remote-debugging-port={self._port}",
+                f"--user-data-dir={self._profile_dir}",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                response = httpx.get(
+                    f"http://127.0.0.1:{self._port}/json/list",
+                    timeout=0.5,
+                )
+                targets = response.json()
+                for target in targets:
+                    if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+                        return target["webSocketDebuggerUrl"]
+            except (httpx.HTTPError, ValueError):
+                time.sleep(0.1)
+        raise RuntimeError("Headless browser failed to expose a CDP page target.")
+
+    def __exit__(self, *args) -> None:
+        if self._process is not None:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+        shutil.rmtree(self._profile_dir, ignore_errors=True)
+
+
+def test_browser_browses_entries_grouped_by_journal_day_and_responsive_layouts(
+    monkeypatch, tmp_path
+):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chrome/Edge browser executable found for browser-level test.")
+
+    journals_dir = tmp_path / "journal"
+    _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 16, 21, 0).astimezone(),
+        title="Quiet Monday Evening",
+        mood="grateful",
+        tags=["gratitude", "family", "rest"],
+        summary="A calm end to Monday.",
+        raw_transcript="Monday felt steady and peaceful.",
+    )
+    _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 17, 22, 0).astimezone(),
+        title="Evening Reset",
+        mood="reflective",
+        tags=["work", "focus", "walking"],
+        summary="Unwound after a busy Tuesday.",
+        raw_transcript="Tuesday was busy but an evening walk helped.",
+    )
+    late_entry = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 18, 0, 40).astimezone(),
+        title="Midnight Walk Reflection",
+        mood="hopeful",
+        tags=["night", "clarity", "planning"],
+        summary="A late-night reflection that belongs to Tuesday's Journal Day.",
+        raw_transcript="It is 12:40 AM and I finally feel clear about tomorrow.",
+        action_items=["Write the outline first thing"],
+    )
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: False)
+    app = main.create_app(
+        Settings(journals_dir=str(journals_dir), day_boundary_hour=4)
+    )
+
+    async def _run_assertions(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 800)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 3"
+            )
+
+            # 1. Entries are grouped newest-first by Journal Day (00:40 -> 2026-11-17)
+            groups = await page.evaluate(
+                """(() => Array.from(document.querySelectorAll('.journal-day-group')).map(g => ({
+                    day: g.dataset.journalDay,
+                    items: Array.from(g.querySelectorAll('.entry-list-item')).map(b => ({
+                        id: b.dataset.entryId,
+                        title: b.querySelector('.entry-item-title')?.textContent,
+                        dayText: b.querySelector('.entry-item-day')?.textContent,
+                        mood: b.querySelector('.mood-pill')?.textContent?.trim(),
+                        tags: Array.from(b.querySelectorAll('.entry-item-tags li')).map(li => li.textContent),
+                    }))
+                })))()"""
+            )
+            assert [g["day"] for g in groups] == ["2026-11-17", "2026-11-16"]
+            assert [item["title"] for item in groups[0]["items"]] == [
+                "Midnight Walk Reflection",
+                "Evening Reset",
+            ]
+            first_item = groups[0]["items"][0]
+            assert first_item["id"] == late_entry["id"]
+            assert first_item["dayText"] == "2026-11-17"
+            assert first_item["mood"] == "hopeful"
+            assert first_item["tags"] == ["night", "clarity", "planning"]
+
+            # 2. Desktop layout: sidebar and main panel sit side-by-side without overflow
+            desktop_layout = await page.evaluate(
+                """(() => {
+                    const sidebar = document.querySelector('.entries-sidebar').getBoundingClientRect();
+                    const main = document.querySelector('.journal-main').getBoundingClientRect();
+                    return {
+                        sidebarRight: sidebar.right,
+                        mainLeft: main.left,
+                        scrollWidth: document.documentElement.scrollWidth,
+                        innerWidth: window.innerWidth,
+                    };
+                })()"""
+            )
+            assert desktop_layout["sidebarRight"] <= desktop_layout["mainLeft"]
+            assert desktop_layout["scrollWidth"] <= desktop_layout["innerWidth"]
+
+            # 3. Open Entry detail and verify collapsible Transcript
+            await page.evaluate(
+                f"document.querySelector(\".entry-list-item[data-entry-id='{late_entry['id']}']\").click()"
+            )
+            await page.wait_for(
+                "!document.querySelector('#entry-detail-view').hidden "
+                "&& !document.querySelector('#detail-body').hidden"
+            )
+            detail_before = await page.evaluate(
+                """(() => ({
+                    recordHidden: document.querySelector('#record-view').hidden,
+                    title: document.querySelector('#detail-title').textContent,
+                    summary: document.querySelector('#detail-summary').textContent,
+                    mood: document.querySelector('#detail-mood').textContent.trim(),
+                    tags: Array.from(document.querySelectorAll('#detail-tags li')).map(li => li.textContent),
+                    actionItems: Array.from(document.querySelectorAll('#detail-action-items li')).map(li => li.textContent),
+                    transcriptOpen: document.querySelector('#detail-transcript-disclosure').open,
+                    transcriptText: document.querySelector('#detail-transcript').textContent,
+                }))()"""
+            )
+            assert detail_before["recordHidden"] is True
+            assert detail_before["title"] == "Midnight Walk Reflection"
+            assert detail_before["summary"] == late_entry["summary"]
+            assert detail_before["mood"] == "hopeful"
+            assert detail_before["tags"] == ["night", "clarity", "planning"]
+            assert detail_before["actionItems"] == ["Write the outline first thing"]
+            assert detail_before["transcriptOpen"] is False
+            assert detail_before["transcriptText"] == late_entry["raw_transcript"]
+
+            # Expand collapsible Transcript
+            await page.evaluate(
+                "document.querySelector('#detail-transcript-disclosure summary').click()"
+            )
+            assert await page.evaluate(
+                "document.querySelector('#detail-transcript-disclosure').open"
+            ) is True
+
+            # 4. Tablet layout (768x1024): stacked cleanly with no horizontal overflow
+            await page.set_viewport(768, 1024)
+            await asyncio.sleep(0.1)
+            tablet_layout = await page.evaluate(
+                """(() => {
+                    const sidebar = document.querySelector('.entries-sidebar').getBoundingClientRect();
+                    const main = document.querySelector('.journal-main').getBoundingClientRect();
+                    return {
+                        sidebarBottom: sidebar.bottom,
+                        mainTop: main.top,
+                        scrollWidth: document.documentElement.scrollWidth,
+                        innerWidth: window.innerWidth,
+                    };
+                })()"""
+            )
+            assert tablet_layout["sidebarBottom"] <= tablet_layout["mainTop"]
+            assert tablet_layout["scrollWidth"] <= tablet_layout["innerWidth"]
+
+            # 5. Navigate back to recording view
+            await page.evaluate(
+                "document.querySelector('#back-to-record-button').click()"
+            )
+            assert await page.evaluate(
+                "!document.querySelector('#record-view').hidden "
+                "&& document.querySelector('#entry-detail-view').hidden"
+            ) is True
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run_assertions(ws_url, server.url))

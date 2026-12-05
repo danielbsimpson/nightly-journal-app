@@ -35,6 +35,24 @@
   const transcriptionReadiness = document.querySelector("#transcription-readiness");
   const processingReadiness = document.querySelector("#processing-readiness");
   const dateLabel = document.querySelector("#today-label");
+  const entriesList = document.querySelector("#entries-list");
+  const entriesStatus = document.querySelector("#entries-status");
+  const newEntryButton = document.querySelector("#new-entry-button");
+  const recordView = document.querySelector("#record-view");
+  const entryDetailView = document.querySelector("#entry-detail-view");
+  const backToRecordButton = document.querySelector("#back-to-record-button");
+  const detailMessage = document.querySelector("#detail-message");
+  const detailBody = document.querySelector("#detail-body");
+  const detailTitle = document.querySelector("#detail-title");
+  const detailJournalDay = document.querySelector("#detail-journal-day");
+  const detailMood = document.querySelector("#detail-mood");
+  const detailDuration = document.querySelector("#detail-duration");
+  const detailTags = document.querySelector("#detail-tags");
+  const detailSummary = document.querySelector("#detail-summary");
+  const detailActions = document.querySelector("#detail-actions");
+  const detailActionItems = document.querySelector("#detail-action-items");
+  const detailTranscriptDisclosure = document.querySelector("#detail-transcript-disclosure");
+  const detailTranscript = document.querySelector("#detail-transcript");
   const canvasContext = waveformCanvas.getContext("2d");
 
   let transcriptionReady = false;
@@ -55,6 +73,9 @@
   let currentDraft = null;
   let draftSaved = false;
   let audioDurationSeconds = null;
+  let entries = [];
+  let selectedEntryId = null;
+  let detailRequestToken = 0;
 
   // Hard ceiling matching the backend's 600-second limit. The browser stops
   // capture here; the backend's measured duration remains authoritative.
@@ -79,6 +100,230 @@
   function setHealthMessage(message, isError = false) {
     healthMessage.textContent = message;
     healthMessage.dataset.error = String(isError);
+  }
+
+  function setStatusMessage(element, message, isError = false) {
+    element.textContent = message;
+    element.dataset.error = String(isError);
+    element.hidden = !message;
+  }
+
+  function formatJournalDay(isoDate) {
+    const parts = String(isoDate).split("-").map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) {
+      return String(isoDate);
+    }
+    const [year, month, day] = parts;
+    return new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(new Date(year, month - 1, day));
+  }
+
+  function formatEntryTime(isoTimestamp) {
+    const parsed = new Date(isoTimestamp);
+    if (Number.isNaN(parsed.getTime())) {
+      return "";
+    }
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(parsed);
+  }
+
+  function populateMoodPill(element, mood, valence) {
+    element.dataset.valence = String(valence ?? 0);
+    const dot = document.createElement("span");
+    dot.className = "mood-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = mood;
+    element.replaceChildren(dot, label);
+  }
+
+  function updateSidebarSelection() {
+    entriesList.querySelectorAll(".entry-list-item").forEach((button) => {
+      const isSelected = button.dataset.entryId === selectedEntryId;
+      if (isSelected) {
+        button.setAttribute("aria-current", "true");
+      } else {
+        button.removeAttribute("aria-current");
+      }
+    });
+  }
+
+  function renderEntriesList() {
+    if (entries.length === 0) {
+      entriesList.replaceChildren();
+      setStatusMessage(entriesStatus, "No saved entries yet.");
+      return;
+    }
+
+    setStatusMessage(entriesStatus, "");
+    const groups = new Map();
+    for (const entry of entries) {
+      const dayKey = entry.journal_day;
+      if (!groups.has(dayKey)) {
+        groups.set(dayKey, []);
+      }
+      groups.get(dayKey).push(entry);
+    }
+
+    const sortedDays = Array.from(groups.keys()).sort((a, b) => b.localeCompare(a));
+    const fragment = document.createDocumentFragment();
+
+    for (const dayKey of sortedDays) {
+      const section = document.createElement("section");
+      section.className = "journal-day-group";
+      section.dataset.journalDay = dayKey;
+
+      const heading = document.createElement("h3");
+      heading.className = "journal-day-heading";
+      heading.textContent = formatJournalDay(dayKey);
+      section.appendChild(heading);
+
+      const list = document.createElement("ul");
+      list.className = "day-entry-list";
+
+      for (const entry of groups.get(dayKey)) {
+        const listItem = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "entry-list-item";
+        button.dataset.entryId = entry.id;
+        if (entry.id === selectedEntryId) {
+          button.setAttribute("aria-current", "true");
+        }
+
+        const title = document.createElement("span");
+        title.className = "entry-item-title";
+        title.textContent = entry.title;
+
+        const meta = document.createElement("div");
+        meta.className = "entry-item-meta";
+
+        const dayLabel = document.createElement("span");
+        dayLabel.className = "entry-item-day";
+        dayLabel.textContent = entry.journal_day;
+
+        const moodPill = document.createElement("span");
+        moodPill.className = "mood-pill";
+        populateMoodPill(moodPill, entry.mood, entry.valence);
+
+        meta.append(dayLabel, moodPill);
+
+        const tags = document.createElement("ul");
+        tags.className = "entry-item-tags";
+        tags.setAttribute("aria-label", "Tags");
+        for (const tag of entry.tags) {
+          const tagItem = document.createElement("li");
+          tagItem.textContent = tag;
+          tags.appendChild(tagItem);
+        }
+
+        button.append(title, meta, tags);
+        button.addEventListener("click", () => {
+          openEntry(entry.id);
+        });
+        listItem.appendChild(button);
+        list.appendChild(listItem);
+      }
+
+      section.appendChild(list);
+      fragment.appendChild(section);
+    }
+
+    entriesList.replaceChildren(fragment);
+  }
+
+  function showRecordView() {
+    detailRequestToken += 1;
+    selectedEntryId = null;
+    entryDetailView.hidden = true;
+    recordView.hidden = false;
+    updateSidebarSelection();
+    resizeWaveform();
+  }
+
+  async function openEntry(entryId) {
+    const requestToken = ++detailRequestToken;
+    selectedEntryId = entryId;
+    updateSidebarSelection();
+    recordView.hidden = true;
+    entryDetailView.hidden = false;
+    detailBody.hidden = true;
+    setStatusMessage(detailMessage, "Loading entry…");
+
+    try {
+      const response = await fetch(`/entries/${encodeURIComponent(entryId)}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) {
+        throw new Error(
+          response.status === 404
+            ? "This Entry could not be found."
+            : `Could not load Entry (HTTP ${response.status}).`,
+        );
+      }
+      const entry = await response.json();
+      if (requestToken !== detailRequestToken) {
+        return;
+      }
+
+      detailTitle.textContent = entry.title;
+      const timeLabel = formatEntryTime(entry.created_at);
+      detailJournalDay.textContent = timeLabel
+        ? `${formatJournalDay(entry.journal_day)} · ${timeLabel}`
+        : formatJournalDay(entry.journal_day);
+      populateMoodPill(detailMood, entry.mood, entry.valence);
+      detailDuration.textContent = Number.isFinite(entry.audio_duration_seconds)
+        ? formatMeasuredDuration(entry.audio_duration_seconds)
+        : "";
+      detailTags.replaceChildren(...entry.tags.map((tag) => {
+        const item = document.createElement("li");
+        item.textContent = tag;
+        return item;
+      }));
+      detailSummary.textContent = entry.summary;
+
+      const actionItems = Array.isArray(entry.action_items) ? entry.action_items : [];
+      detailActionItems.replaceChildren(...actionItems.map((actionItem) => {
+        const item = document.createElement("li");
+        item.textContent = actionItem;
+        return item;
+      }));
+      detailActions.hidden = actionItems.length === 0;
+
+      detailTranscriptDisclosure.open = false;
+      detailTranscript.textContent = entry.raw_transcript;
+
+      setStatusMessage(detailMessage, "");
+      detailBody.hidden = false;
+    } catch (error) {
+      if (requestToken !== detailRequestToken) {
+        return;
+      }
+      setStatusMessage(detailMessage, error.message || "Could not load Entry.", true);
+    }
+  }
+
+  async function loadEntries() {
+    try {
+      const response = await fetch("/entries", { headers: { Accept: "application/json" } });
+      if (!response.ok) {
+        throw new Error(`Could not load entries (HTTP ${response.status}).`);
+      }
+      const data = await response.json();
+      if (!Array.isArray(data)) {
+        throw new Error("The journal returned an invalid entries list.");
+      }
+      entries = data;
+      renderEntriesList();
+    } catch (error) {
+      setStatusMessage(entriesStatus, error.message || "Could not load entries.", true);
+    }
   }
 
   function updateControls() {
@@ -614,6 +859,7 @@
       draftCommitActions.hidden = true;
       draftMessage.textContent = "Entry saved to your journal.";
       setProcessingMessage("Entry saved to your journal.");
+      await loadEntries();
     } catch (error) {
       draftMessage.textContent = error.message || "Saving failed. Please try again.";
       draftMessage.dataset.error = "true";
@@ -699,6 +945,8 @@
   processButton.addEventListener("click", processTranscript);
   saveEntryButton.addEventListener("click", saveDraft);
   discardDraftButton.addEventListener("click", discardDraft);
+  newEntryButton.addEventListener("click", showRecordView);
+  backToRecordButton.addEventListener("click", showRecordView);
   window.addEventListener("resize", resizeWaveform);
   window.addEventListener("beforeunload", (event) => {
     stopTimer();
@@ -714,4 +962,5 @@
   resizeWaveform();
   updateControls();
   loadHealth();
+  loadEntries();
 })();
