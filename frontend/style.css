@@ -391,6 +391,97 @@ button {
   white-space: pre-wrap;
 }
 
+.detail-footer-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 26px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.danger-text-button {
+  padding: 7px 0;
+  border: 0;
+  background: transparent;
+  color: var(--danger);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.danger-text-button:not(:disabled):hover {
+  color: #f3a69e;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.danger-text-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.delete-confirm-panel {
+  margin-top: 16px;
+  padding: 18px;
+  border: 1px solid rgb(230 131 121 / 32%);
+  border-radius: 12px;
+  background: rgb(230 131 121 / 7%);
+}
+
+.delete-confirm-copy {
+  margin: 0;
+  color: #e6d5d3;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.delete-confirm-copy code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(12 18 24 / 45%);
+  font-size: 11px;
+}
+
+.delete-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.danger-button {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--danger);
+  color: #1c1414;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  transition: background 160ms ease, transform 160ms ease, opacity 160ms ease;
+}
+
+.danger-button:not(:disabled):hover {
+  transform: translateY(-1px);
+  background: #f09c93;
+}
+
+.danger-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.danger-text-button:focus-visible,
+.danger-button:focus-visible {
+  outline: 2px solid var(--danger);
+  outline-offset: 3px;
+}
+
 .card-topline,
 .section-heading,
 .transcribe-row {

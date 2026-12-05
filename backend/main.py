@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from backend.config import Settings, get_settings
 from backend.index import EntryIndex
 from backend.journal import (
+    delete_entry,
     initialize_journal_directories,
     journal_day_for,
     load_entry,
@@ -238,6 +239,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from error
         app.state.entry_index.add(saved)
         return saved
+
+    @app.delete("/entries/{entry_id}")
+    def remove_entry(entry_id: UUID) -> dict[str, str]:
+        try:
+            trashed_path = delete_entry(entry_id, Path(app.state.settings.journals_dir))
+        except OSError as error:
+            logger.exception("Could not delete Entry %s.", entry_id)
+            raise HTTPException(
+                status_code=500,
+                detail="The Entry could not be moved to the journal trash.",
+            ) from error
+        if trashed_path is None:
+            raise HTTPException(status_code=404, detail="Entry not found.")
+        app.state.entry_index.remove(entry_id)
+        return {"id": str(entry_id), "status": "deleted"}
 
     frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
     app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")

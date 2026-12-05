@@ -384,3 +384,146 @@ def test_browser_browses_entries_grouped_by_journal_day_and_responsive_layouts(
 
     with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
         asyncio.run(_run_assertions(ws_url, server.url))
+
+
+def test_browser_confirms_and_recoverably_deletes_entry_and_handles_errors(
+    monkeypatch, tmp_path
+):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chrome/Edge browser executable found for browser-level test.")
+
+    journals_dir = tmp_path / "journal"
+    kept_entry = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 16, 21, 0).astimezone(),
+        title="Entry To Keep",
+        mood="grateful",
+        tags=["gratitude", "family", "rest"],
+        summary="A calm reflection to keep.",
+        raw_transcript="Keeping this reflection.",
+    )
+    doomed_entry = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 17, 22, 0).astimezone(),
+        title="Entry To Delete",
+        mood="reflective",
+        tags=["work", "cleanup", "evening"],
+        summary="A reflection the Author chooses to move to trash.",
+        raw_transcript="Moving this reflection to trash.",
+    )
+    doomed_files = list(journals_dir.glob(f"*_{doomed_entry['id'][:8]}.json"))
+    assert len(doomed_files) == 1
+    doomed_filename = doomed_files[0].name
+    doomed_original_text = doomed_files[0].read_text(encoding="utf-8")
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: False)
+    app = main.create_app(
+        Settings(journals_dir=str(journals_dir), day_boundary_hour=4)
+    )
+
+    async def _run_assertions(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 800)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 2"
+            )
+
+            # Open the Entry to delete
+            await page.evaluate(
+                f"document.querySelector(\".entry-list-item[data-entry-id='{doomed_entry['id']}']\").click()"
+            )
+            await page.wait_for(
+                "!document.querySelector('#entry-detail-view').hidden "
+                "&& !document.querySelector('#detail-body').hidden"
+            )
+
+            # Confirmation panel starts hidden
+            assert await page.evaluate(
+                "document.querySelector('#delete-confirm-panel').hidden"
+            ) is True
+
+            # Clicking Delete opens confirmation without deleting yet
+            await page.evaluate(
+                "document.querySelector('#delete-entry-button').click()"
+            )
+            assert await page.evaluate(
+                "document.querySelector('#delete-confirm-panel').hidden"
+            ) is False
+            assert (journals_dir / doomed_filename).is_file()
+
+            # Clicking Cancel dismisses confirmation and keeps the Entry
+            await page.evaluate(
+                "document.querySelector('#cancel-delete-button').click()"
+            )
+            assert await page.evaluate(
+                "document.querySelector('#delete-confirm-panel').hidden"
+            ) is True
+            assert await page.evaluate(
+                "document.querySelectorAll('.entry-list-item').length"
+            ) == 2
+            assert (journals_dir / doomed_filename).is_file()
+
+            # Confirm deletion moves file to .trash and updates active list & status
+            await page.evaluate(
+                "document.querySelector('#delete-entry-button').click()"
+            )
+            await page.evaluate(
+                "document.querySelector('#confirm-delete-button').click()"
+            )
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 1 "
+                "&& document.querySelector('#detail-body').hidden"
+            )
+
+            result_state = await page.evaluate(
+                """(() => ({
+                    remainingIds: Array.from(document.querySelectorAll('.entry-list-item')).map(b => b.dataset.entryId),
+                    message: document.querySelector('#detail-message').textContent,
+                    isError: document.querySelector('#detail-message').dataset.error,
+                    confirmHidden: document.querySelector('#delete-confirm-panel').hidden,
+                }))()"""
+            )
+            assert result_state["remainingIds"] == [kept_entry["id"]]
+            assert "trash" in result_state["message"].lower()
+            assert result_state["isError"] == "false"
+            assert result_state["confirmHidden"] is True
+
+            assert not (journals_dir / doomed_filename).exists()
+            trashed = journals_dir / ".trash" / doomed_filename
+            assert trashed.is_file()
+            assert trashed.read_text(encoding="utf-8") == doomed_original_text
+
+            # Error path: open remaining Entry, remove its file on disk, then confirm delete
+            await page.evaluate(
+                f"document.querySelector(\".entry-list-item[data-entry-id='{kept_entry['id']}']\").click()"
+            )
+            await page.wait_for(
+                "!document.querySelector('#detail-body').hidden "
+                "&& document.querySelector('#detail-title').textContent === 'Entry To Keep'"
+            )
+            for path in journals_dir.glob(f"*_{kept_entry['id'][:8]}.json"):
+                path.unlink()
+
+            await page.evaluate(
+                "document.querySelector('#delete-entry-button').click()"
+            )
+            await page.evaluate(
+                "document.querySelector('#confirm-delete-button').click()"
+            )
+            await page.wait_for(
+                "document.querySelector('#detail-message').dataset.error === 'true'"
+            )
+            error_state = await page.evaluate(
+                """(() => ({
+                    message: document.querySelector('#detail-message').textContent,
+                    bodyHidden: document.querySelector('#detail-body').hidden,
+                }))()"""
+            )
+            assert "not be found" in error_state["message"].lower()
+            assert error_state["bodyHidden"] is False
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run_assertions(ws_url, server.url))

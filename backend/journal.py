@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import shutil
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
@@ -68,9 +69,7 @@ def load_all_entries(journals_dir: Path) -> list[Entry]:
     return entries
 
 
-def load_entry(entry_id: UUID, journals_dir: Path) -> Entry | None:
-    """Resolve an Entry by UUID via directory glob on its 8-char suffix (ADR 0001)."""
-
+def _locate_entry(entry_id: UUID, journals_dir: Path) -> tuple[Path, Entry] | None:
     if not journals_dir.is_dir():
         return None
 
@@ -80,12 +79,48 @@ def load_entry(entry_id: UUID, journals_dir: Path) -> Entry | None:
         checked.add(path)
         entry = _read_entry_file(path)
         if entry is not None and entry.id == entry_id:
-            return entry
+            return path, entry
 
     for path in sorted(journals_dir.glob("*.json")):
         if path in checked:
             continue
         entry = _read_entry_file(path)
         if entry is not None and entry.id == entry_id:
-            return entry
+            return path, entry
     return None
+
+
+def load_entry(entry_id: UUID, journals_dir: Path) -> Entry | None:
+    """Resolve an Entry by UUID via directory glob on its 8-char suffix (ADR 0001)."""
+
+    found = _locate_entry(entry_id, journals_dir)
+    return found[1] if found is not None else None
+
+
+def _unique_trash_destination(trash_dir: Path, filename: str) -> Path:
+    candidate = trash_dir / filename
+    if not candidate.exists():
+        return candidate
+
+    stem = Path(filename).stem
+    suffix = Path(filename).suffix
+    counter = 1
+    while True:
+        numbered = trash_dir / f"{stem}_{counter}{suffix}"
+        if not numbered.exists():
+            return numbered
+        counter += 1
+
+
+def delete_entry(entry_id: UUID, journals_dir: Path) -> Path | None:
+    """Move an Entry's JSON file into ``journals_dir/.trash`` without unlinking it."""
+
+    found = _locate_entry(entry_id, journals_dir)
+    if found is None:
+        return None
+
+    source_path, _ = found
+    initialize_journal_directories(journals_dir)
+    destination = _unique_trash_destination(journals_dir / ".trash", source_path.name)
+    shutil.move(str(source_path), str(destination))
+    return destination

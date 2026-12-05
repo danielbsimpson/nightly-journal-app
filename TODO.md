@@ -133,7 +133,7 @@ nightly-journal-app/
   - `tags` (list of strings)
   - `action_items` (optional list)
   - `audio_duration_seconds` (measured by the backend)
-- [ ] Write `backend/journal.py` with save, load, list, delete functions
+- [x] Write `backend/journal.py` with save, load, list, delete functions
 - [x] Store entries as `journals/YYYY-MM-DD_slug_ab12cd34.json`, where the suffix is the first 8 chars of the uuid ([ADR 0001](./docs/adr/0001-entry-filename-identity.md))
 - [x] Resolve an Entry by ID via directory glob on that suffix — no index file
 - [x] Build an in-memory index at startup by parsing every file once; update it on write
@@ -141,7 +141,7 @@ nightly-journal-app/
 - [x] Add `POST /entries` — commit a reviewed Draft to disk
 - [x] Add `/entries` GET endpoint — return list of all entries (metadata only, served from the index)
 - [x] Add `/entries/{id}` GET endpoint — return full entry by ID
-- [ ] Add `/entries/{id}` DELETE endpoint — move the file to `journals/.trash/`, don't unlink
+- [x] Add `/entries/{id}` DELETE endpoint — move the file to `journals/.trash/`, don't unlink
 - [ ] Add `/entries/{id}` PATCH endpoint — allow editing title, summary, mood, tags, action items
 - [ ] Reject PATCH attempts on `raw_transcript`, `id`, `created_at`, `audio_duration_seconds`
 - [ ] Set `edited_at` on first PATCH
@@ -163,10 +163,10 @@ nightly-journal-app/
 - [x] **Entry list (sidebar):**
   - [x] Show title, Journal Day, mood indicator, and tags per entry
   - [x] Group by Journal Day; sort by most recent
-- [ ] **Entry detail view:**
+- [x] **Entry detail view:**
   - [x] Display title, date, mood, tags, and summary
   - [x] Collapsible section to show the raw Transcript
-  - [ ] Delete button with confirmation
+  - [x] Delete button with confirmation
 - [x] Responsive layout — works well on both desktop and tablet
 
 ### Post-MVP

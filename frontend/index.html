@@ -197,6 +197,32 @@
                 <summary>Original Transcript</summary>
                 <p class="detail-transcript-text" id="detail-transcript"></p>
               </details>
+
+              <div class="detail-footer-actions">
+                <button class="danger-text-button" id="delete-entry-button" type="button">
+                  Delete entry
+                </button>
+              </div>
+
+              <div
+                class="delete-confirm-panel"
+                id="delete-confirm-panel"
+                role="region"
+                aria-label="Confirm entry deletion"
+                hidden
+              >
+                <p class="delete-confirm-copy">
+                  Move this Entry to the journal trash? It will be removed from your active journal, and its JSON file stays recoverable in <code>.trash</code>.
+                </p>
+                <div class="delete-confirm-actions">
+                  <button class="danger-button" id="confirm-delete-button" type="button">
+                    Confirm delete
+                  </button>
+                  <button class="text-button" id="cancel-delete-button" type="button">
+                    Cancel
+                  </button>
+                </div>
+              </div>
             </article>
           </section>
         </div>

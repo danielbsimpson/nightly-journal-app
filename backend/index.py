@@ -71,6 +71,11 @@ class EntryIndex:
 
         self._entries[entry.id] = _IndexedEntry.from_entry(entry)
 
+    def remove(self, entry_id: UUID) -> bool:
+        """Remove an Entry from the index if present."""
+
+        return self._entries.pop(entry_id, None) is not None
+
     def list_entries(self, day_boundary_hour: int = 4) -> list[EntryMetadata]:
         """Return Entry metadata ordered newest-first with derived Journal Days."""
 

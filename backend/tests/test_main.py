@@ -580,3 +580,97 @@ def test_startup_skips_corrupted_entry_files_when_rebuilding_index(
         items = client.get("/entries").json()
 
     assert [item["id"] for item in items] == [valid["id"]]
+
+
+# ─── DELETE /entries/{id} ───────────────────────────────────────────────
+
+def test_delete_entry_moves_file_to_trash_and_updates_active_views(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        first = client.post("/entries", json=ENTRY_PAYLOAD).json()
+        second = client.post(
+            "/entries",
+            json={**ENTRY_PAYLOAD, "title": "Another Quiet Evening"},
+        ).json()
+
+        first_files = list(journals_dir.glob(f"*_{first['id'][:8]}.json"))
+        assert len(first_files) == 1
+        original_filename = first_files[0].name
+        original_content = first_files[0].read_text(encoding="utf-8")
+
+        response = client.delete(f"/entries/{first['id']}")
+
+        assert response.status_code == 200
+        assert response.json() == {"id": first["id"], "status": "deleted"}
+
+        # File is moved to .trash rather than unlinked
+        assert not (journals_dir / original_filename).exists()
+        trashed_file = journals_dir / ".trash" / original_filename
+        assert trashed_file.is_file()
+        assert trashed_file.read_text(encoding="utf-8") == original_content
+
+        # Disappears from active list (in-memory index) and detail results
+        listed = client.get("/entries").json()
+        assert [item["id"] for item in listed] == [second["id"]]
+        assert client.get(f"/entries/{first['id']}").status_code == 404
+
+        # Deleting the same Entry again returns 404
+        assert client.delete(f"/entries/{first['id']}").status_code == 404
+
+
+def test_delete_entry_returns_404_for_unknown_id(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        response = client.delete(f"/entries/{uuid4()}")
+
+    assert response.status_code == 404
+
+
+def test_delete_entry_does_not_overwrite_existing_file_in_trash(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    entry = _write_entry_file(
+        journals_dir,
+        created_at=datetime(2026, 11, 17, 20, 0, tzinfo=_UTC),
+        title="Recovered Entry",
+        filename="2026-11-17_recovered_11111111.json",
+    )
+    trash_dir = journals_dir / ".trash"
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    prior_trash = trash_dir / "2026-11-17_recovered_11111111.json"
+    prior_trash.write_text('{"previous": true}', encoding="utf-8")
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        response = client.delete(f"/entries/{entry['id']}")
+
+    assert response.status_code == 200
+    assert not (journals_dir / "2026-11-17_recovered_11111111.json").exists()
+    assert prior_trash.read_text(encoding="utf-8") == '{"previous": true}'
+    trashed_files = sorted(trash_dir.glob("2026-11-17_recovered_11111111*.json"))
+    assert len(trashed_files) == 2
+    moved = next(p for p in trashed_files if p != prior_trash)
+    assert json.loads(moved.read_text(encoding="utf-8"))["id"] == entry["id"]

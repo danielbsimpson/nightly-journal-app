@@ -53,6 +53,10 @@
   const detailActionItems = document.querySelector("#detail-action-items");
   const detailTranscriptDisclosure = document.querySelector("#detail-transcript-disclosure");
   const detailTranscript = document.querySelector("#detail-transcript");
+  const deleteEntryButton = document.querySelector("#delete-entry-button");
+  const deleteConfirmPanel = document.querySelector("#delete-confirm-panel");
+  const confirmDeleteButton = document.querySelector("#confirm-delete-button");
+  const cancelDeleteButton = document.querySelector("#cancel-delete-button");
   const canvasContext = waveformCanvas.getContext("2d");
 
   let transcriptionReady = false;
@@ -76,6 +80,7 @@
   let entries = [];
   let selectedEntryId = null;
   let detailRequestToken = 0;
+  let deletingInProgress = false;
 
   // Hard ceiling matching the backend's 600-second limit. The browser stops
   // capture here; the backend's measured duration remains authoritative.
@@ -238,9 +243,22 @@
     entriesList.replaceChildren(fragment);
   }
 
+  function updateDeleteControls() {
+    const disabled = deletingInProgress || !selectedEntryId;
+    deleteEntryButton.disabled = disabled;
+    confirmDeleteButton.disabled = disabled;
+    cancelDeleteButton.disabled = deletingInProgress;
+  }
+
+  function resetDeleteConfirmation() {
+    deleteConfirmPanel.hidden = true;
+    updateDeleteControls();
+  }
+
   function showRecordView() {
     detailRequestToken += 1;
     selectedEntryId = null;
+    resetDeleteConfirmation();
     entryDetailView.hidden = true;
     recordView.hidden = false;
     updateSidebarSelection();
@@ -250,6 +268,7 @@
   async function openEntry(entryId) {
     const requestToken = ++detailRequestToken;
     selectedEntryId = entryId;
+    resetDeleteConfirmation();
     updateSidebarSelection();
     recordView.hidden = true;
     entryDetailView.hidden = false;
@@ -301,11 +320,83 @@
 
       setStatusMessage(detailMessage, "");
       detailBody.hidden = false;
+      updateDeleteControls();
     } catch (error) {
       if (requestToken !== detailRequestToken) {
         return;
       }
       setStatusMessage(detailMessage, error.message || "Could not load Entry.", true);
+    }
+  }
+
+  function requestDeleteConfirmation() {
+    if (!selectedEntryId || deletingInProgress) {
+      return;
+    }
+    setStatusMessage(detailMessage, "");
+    deleteConfirmPanel.hidden = false;
+    updateDeleteControls();
+    confirmDeleteButton.focus();
+  }
+
+  async function confirmDeleteEntry() {
+    if (!selectedEntryId || deletingInProgress) {
+      return;
+    }
+
+    const entryId = selectedEntryId;
+    const requestToken = detailRequestToken;
+    deletingInProgress = true;
+    updateDeleteControls();
+    setStatusMessage(detailMessage, "Moving Entry to journal trash…");
+
+    try {
+      const response = await fetch(`/entries/${encodeURIComponent(entryId)}`, {
+        method: "DELETE",
+        headers: { Accept: "application/json" },
+      });
+      let result = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
+
+      if (!response.ok) {
+        const detail = response.status === 404
+          ? "This Entry could not be found."
+          : typeof result?.detail === "string"
+            ? result.detail
+            : `Could not delete Entry (HTTP ${response.status}).`;
+        throw new Error(detail);
+      }
+
+      entries = entries.filter((item) => item.id !== entryId);
+      renderEntriesList();
+
+      if (requestToken === detailRequestToken) {
+        selectedEntryId = null;
+        deleteConfirmPanel.hidden = true;
+        detailBody.hidden = true;
+        updateSidebarSelection();
+        setStatusMessage(
+          detailMessage,
+          "Entry moved to journal trash. You can recover its file from .trash.",
+        );
+      }
+
+      await loadEntries();
+    } catch (error) {
+      if (requestToken === detailRequestToken) {
+        setStatusMessage(
+          detailMessage,
+          error.message || "Could not delete Entry. Please try again.",
+          true,
+        );
+      }
+    } finally {
+      deletingInProgress = false;
+      updateDeleteControls();
     }
   }
 
@@ -947,6 +1038,13 @@
   discardDraftButton.addEventListener("click", discardDraft);
   newEntryButton.addEventListener("click", showRecordView);
   backToRecordButton.addEventListener("click", showRecordView);
+  deleteEntryButton.addEventListener("click", requestDeleteConfirmation);
+  confirmDeleteButton.addEventListener("click", confirmDeleteEntry);
+  cancelDeleteButton.addEventListener("click", () => {
+    if (!deletingInProgress) {
+      resetDeleteConfirmation();
+    }
+  });
   window.addEventListener("resize", resizeWaveform);
   window.addEventListener("beforeunload", (event) => {
     stopTimer();
