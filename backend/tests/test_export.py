@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -313,6 +314,8 @@ def test_exports_exclude_unsaved_drafts_and_trashed_entries(monkeypatch, tmp_pat
         md_resp = client.get("/export?format=markdown")
         zip_resp = client.get("/export?format=zip")
         trashed_single = client.get(f"/entries/{to_delete['id']}/export?format=markdown")
+        trashed_text = client.get(f"/entries/{to_delete['id']}/export?format=text")
+        trashed_pdf = client.get(f"/entries/{to_delete['id']}/export?format=pdf")
 
     assert json_resp.status_code == 200
     json_payload = json_resp.json()
@@ -330,6 +333,8 @@ def test_exports_exclude_unsaved_drafts_and_trashed_entries(monkeypatch, tmp_pat
         assert archive.namelist() == [f"2026-06-15_kept-entry_{kept['id'][:8]}.md"]
 
     assert trashed_single.status_code == 404
+    assert trashed_text.status_code == 404
+    assert trashed_pdf.status_code == 404
 
 
 def test_export_empty_journal_and_invalid_format(monkeypatch, tmp_path):
@@ -391,5 +396,203 @@ def test_export_single_entry_json_and_markdown_frontmatter_details(monkeypatch, 
     assert "  - rest" in md_resp.text
     assert '  - "focus: deep"' in md_resp.text
     assert "## Action Items" not in md_resp.text
+
+
+def test_export_single_entry_plain_text_contains_saved_content(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    edited_time = _local_dt(2026, 6, 16, 8, 30)
+    entry = _write_entry(
+        journals_dir,
+        created_at=_local_dt(2026, 6, 15, 1, 30),
+        edited_at=edited_time,
+        title="Midnight Thoughts!",
+        summary="Quiet reflection after a long evening.",
+        mood="reflective",
+        tags=["night", "reflection", "rest"],
+        action_items=["Sleep in tomorrow", "Drink water"],
+        raw_transcript="Still awake at one thirty reflecting on things.",
+    )
+    minimal_entry = _write_entry(
+        journals_dir,
+        created_at=_local_dt(2026, 6, 15, 22, 0),
+        title="Simple Evening",
+        summary="Short and calm night.",
+        mood="grateful",
+        tags=["calm", "evening", "rest"],
+        action_items=[],
+        raw_transcript="Just a calm night before sleep.",
+    )
+
+    with _client(monkeypatch, journals_dir=journals_dir, day_boundary_hour=4) as client:
+        response = client.get(f"/entries/{entry['id']}/export?format=text")
+        minimal_resp = client.get(f"/entries/{minimal_entry['id']}/export?format=text")
+        missing = client.get(f"/entries/{uuid4()}/export?format=text")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    expected_filename = f"2026-06-14_midnight-thoughts_{entry['id'][:8]}.txt"
+    assert f'attachment; filename="{expected_filename}"' in response.headers["content-disposition"]
+
+    text = response.text
+    assert "Midnight Thoughts!" in text
+    assert "Journal Day: 2026-06-14" in text
+    assert f"Edited: {entry['edited_at']}" in text
+    assert "Mood: reflective (0)" in text
+    assert "Tags: night, reflection, rest" in text
+    assert "Summary\nQuiet reflection after a long evening." in text
+    assert "Action Items\n- Sleep in tomorrow\n- Drink water" in text
+    assert "Transcript\nStill awake at one thirty reflecting on things." in text
+    assert "---" not in text
+    assert "## " not in text
+
+    assert minimal_resp.status_code == 200
+    assert "Mood: grateful (+1)" in minimal_resp.text
+    assert "Edited:" not in minimal_resp.text
+    assert "Action Items" not in minimal_resp.text
+
+    assert missing.status_code == 404
+
+
+def _unescape_pdf_literal(raw: bytes) -> str:
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == ord("\\") and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in (ord("("), ord(")"), ord("\\")):
+                out.append(nxt)
+                i += 2
+            elif ord("0") <= nxt <= ord("7"):
+                oct_digits = bytes([nxt])
+                j = i + 2
+                while j < n and len(oct_digits) < 3 and ord("0") <= raw[j] <= ord("7"):
+                    oct_digits += bytes([raw[j]])
+                    j += 1
+                out.append(int(oct_digits, 8))
+                i = j
+            else:
+                out.append(nxt)
+                i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return out.decode("cp1252")
+
+
+def _extract_pdf_text(pdf_bytes: bytes) -> str:
+    tokens = re.findall(rb"\(((?:\\.|[^\\)])*)\)\s*Tj", pdf_bytes)
+    return "\n".join(_unescape_pdf_literal(token) for token in tokens)
+
+
+def _assert_valid_pdf_xref(pdf_bytes: bytes) -> None:
+    assert pdf_bytes.startswith(b"%PDF-1.4\n")
+    assert pdf_bytes.rstrip().endswith(b"%%EOF")
+    match = re.search(rb"startxref\s+(\d+)\s+%%EOF", pdf_bytes)
+    assert match is not None
+    xref_offset = int(match.group(1))
+    assert pdf_bytes[xref_offset : xref_offset + 4] == b"xref"
+
+    xref_section = pdf_bytes[xref_offset:].decode("ascii")
+    entries = re.findall(r"^(\d{10}) (\d{5}) ([nf])", xref_section, flags=re.MULTILINE)
+    assert len(entries) >= 4
+    for obj_num, (offset_str, _gen, status) in enumerate(entries):
+        if status == "n":
+            offset = int(offset_str)
+            expected_header = f"{obj_num} 0 obj".encode("ascii")
+            assert pdf_bytes[offset : offset + len(expected_header)] == expected_header
+
+
+def test_export_single_entry_pdf_contains_saved_content_and_valid_structure(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    edited_time = _local_dt(2026, 6, 16, 8, 30)
+    entry = _write_entry(
+        journals_dir,
+        created_at=_local_dt(2026, 6, 15, 1, 30),
+        edited_at=edited_time,
+        title="Midnight (Late) Thoughts — Café!",
+        summary="Quiet reflection after a long evening (worth remembering).",
+        mood="reflective",
+        tags=["night", "reflection", "rest"],
+        action_items=["Sleep in tomorrow", "Drink water"],
+        raw_transcript="Still awake at one thirty reflecting on things — feeling steady.",
+    )
+    minimal_entry = _write_entry(
+        journals_dir,
+        created_at=_local_dt(2026, 6, 15, 22, 0),
+        title="Simple Evening",
+        summary="Short and calm night.",
+        mood="grateful",
+        tags=["calm", "evening", "rest"],
+        action_items=[],
+        raw_transcript="Just a calm night before sleep.",
+    )
+
+    with _client(monkeypatch, journals_dir=journals_dir, day_boundary_hour=4) as client:
+        response = client.get(f"/entries/{entry['id']}/export?format=pdf")
+        minimal_resp = client.get(f"/entries/{minimal_entry['id']}/export?format=pdf")
+        missing = client.get(f"/entries/{uuid4()}/export?format=pdf")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/pdf"
+    expected_filename = f"2026-06-14_midnight-late-thoughts-caf_{entry['id'][:8]}.pdf"
+    assert f'attachment; filename="{expected_filename}"' in response.headers["content-disposition"]
+
+    pdf_bytes = response.content
+    _assert_valid_pdf_xref(pdf_bytes)
+    extracted = _extract_pdf_text(pdf_bytes)
+    assert "Midnight (Late) Thoughts — Café!" in extracted
+    assert "2026-06-14" in extracted
+    assert "reflective (0)" in extracted
+    assert "night, reflection, rest" in extracted
+    assert entry["edited_at"] in extracted
+    assert "Quiet reflection after a long evening (worth remembering)." in extracted
+    assert "Action Items" in extracted
+    assert "- Sleep in tomorrow" in extracted
+    assert "- Drink water" in extracted
+    assert "Still awake at one thirty reflecting on things — feeling steady." in extracted
+
+    assert minimal_resp.status_code == 200
+    _assert_valid_pdf_xref(minimal_resp.content)
+    minimal_text = _extract_pdf_text(minimal_resp.content)
+    assert "Simple Evening" in minimal_text
+    assert "grateful (+1)" in minimal_text
+    assert "Action Items" not in minimal_text
+
+    assert missing.status_code == 404
+
+
+def test_export_single_entry_pdf_paginates_long_transcript(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    paragraphs = [
+        f"Paragraph {idx}: " + ("Reflecting carefully on the details of the day. " * 6)
+        for idx in range(1, 25)
+    ]
+    long_transcript = "\n\n".join(paragraphs)
+    entry = _write_entry(
+        journals_dir,
+        created_at=_local_dt(2026, 6, 15, 21, 0),
+        title="Long Reflection",
+        summary="A thorough evening reflection spanning several topics.",
+        mood="hopeful",
+        tags=["reflection", "long", "evening"],
+        action_items=["Review notes tomorrow"],
+        raw_transcript=long_transcript,
+    )
+
+    with _client(monkeypatch, journals_dir=journals_dir, day_boundary_hour=4) as client:
+        response = client.get(f"/entries/{entry['id']}/export?format=pdf")
+
+    assert response.status_code == 200
+    pdf_bytes = response.content
+    _assert_valid_pdf_xref(pdf_bytes)
+    page_count = len(re.findall(rb"/Type\s+/Page\b", pdf_bytes))
+    assert page_count >= 2
+    extracted = _extract_pdf_text(pdf_bytes)
+    assert "Paragraph 1:" in extracted
+    assert "Paragraph 24:" in extracted
+
+
 
 

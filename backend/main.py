@@ -37,6 +37,8 @@ from backend.export import (
     SingleEntryExportFormat,
     entry_export_filename,
     render_entry_markdown,
+    render_entry_pdf,
+    render_entry_text,
     render_json_export,
     render_markdown_export,
     render_markdown_zip_export,
@@ -303,6 +305,18 @@ def create_app(
                 ),
                 "application/json; charset=utf-8",
                 entry_export_filename(entry, day_boundary_hour=day_boundary_hour, extension="json"),
+            )
+        if format is SingleEntryExportFormat.TEXT:
+            return _attachment_response(
+                render_entry_text(entry, day_boundary_hour=day_boundary_hour).encode("utf-8"),
+                "text/plain; charset=utf-8",
+                entry_export_filename(entry, day_boundary_hour=day_boundary_hour, extension="txt"),
+            )
+        if format is SingleEntryExportFormat.PDF:
+            return _attachment_response(
+                render_entry_pdf(entry, day_boundary_hour=day_boundary_hour),
+                "application/pdf",
+                entry_export_filename(entry, day_boundary_hour=day_boundary_hour, extension="pdf"),
             )
         return _attachment_response(
             render_entry_markdown(entry, day_boundary_hour=day_boundary_hour).encode("utf-8"),

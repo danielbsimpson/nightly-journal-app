@@ -1343,7 +1343,7 @@ def test_browser_export_links_download_json_markdown_and_zip(monkeypatch, tmp_pa
     monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: True)
     app = main.create_app(Settings(journals_dir=str(journals_dir), day_boundary_hour=4))
 
-    async def _run(ws_url: str, base_url: str) -> tuple[dict[str, str], str]:
+    async def _run(ws_url: str, base_url: str) -> tuple[dict[str, str], dict[str, str]]:
         async with _CDPPage(ws_url) as page:
             await page.set_viewport(1280, 900)
             await page.send("Page.navigate", {"url": base_url})
@@ -1362,20 +1362,28 @@ def test_browser_export_links_download_json_markdown_and_zip(monkeypatch, tmp_pa
                 "zip": "/export?format=zip",
             }
 
-            # Open the Entry detail view and check the per-Entry Markdown export link
+            # Open the Entry detail view and check the per-Entry export links
             await page.evaluate("document.querySelector('.entry-list-item').click()")
             await page.wait_for(
                 "document.querySelector('#entry-detail-view').hidden === false "
                 "&& document.querySelector('#detail-title').textContent === 'Exportable Evening'"
             )
-            detail_export_href = await page.evaluate(
-                "document.querySelector('#export-entry-markdown-link').getAttribute('href')"
+            detail_export_links = await page.evaluate(
+                """(() => ({
+                    markdown: document.querySelector('#export-entry-markdown-link').getAttribute('href'),
+                    text: document.querySelector('#export-entry-text-link').getAttribute('href'),
+                    pdf: document.querySelector('#export-entry-pdf-link').getAttribute('href'),
+                }))()"""
             )
-            assert detail_export_href == f"/entries/{entry['id']}/export?format=markdown"
-            return sidebar_links, detail_export_href
+            assert detail_export_links == {
+                "markdown": f"/entries/{entry['id']}/export?format=markdown",
+                "text": f"/entries/{entry['id']}/export?format=text",
+                "pdf": f"/entries/{entry['id']}/export?format=pdf",
+            }
+            return sidebar_links, detail_export_links
 
     with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
-        sidebar_links, detail_export_href = asyncio.run(_run(ws_url, server.url))
+        sidebar_links, detail_export_links = asyncio.run(_run(ws_url, server.url))
 
         # Verify each advertised link serves the expected format and content
         json_resp = httpx.get(f"{server.url}{sidebar_links['json']}")
@@ -1392,6 +1400,18 @@ def test_browser_export_links_download_json_markdown_and_zip(monkeypatch, tmp_pa
         with zipfile.ZipFile(io.BytesIO(zip_resp.content), "r") as archive:
             assert archive.namelist() == [f"2026-06-15_exportable-evening_{entry['id'][:8]}.md"]
 
-        single_md_resp = httpx.get(f"{server.url}{detail_export_href}")
+        single_md_resp = httpx.get(f"{server.url}{detail_export_links['markdown']}")
         assert single_md_resp.status_code == 200
         assert "# Exportable Evening" in single_md_resp.text
+
+        single_txt_resp = httpx.get(f"{server.url}{detail_export_links['text']}")
+        assert single_txt_resp.status_code == 200
+        assert single_txt_resp.headers["content-type"].startswith("text/plain")
+        assert "Exportable Evening" in single_txt_resp.text
+        assert "Feeling calm and ready to back up my entries." in single_txt_resp.text
+
+        single_pdf_resp = httpx.get(f"{server.url}{detail_export_links['pdf']}")
+        assert single_pdf_resp.status_code == 200
+        assert single_pdf_resp.headers["content-type"] == "application/pdf"
+        assert single_pdf_resp.content.startswith(b"%PDF-1.4\n")
+        assert b"Exportable Evening" in single_pdf_resp.content

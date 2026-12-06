@@ -84,6 +84,8 @@
   const editEntryButton = document.querySelector("#edit-entry-button");
   const reprocessEntryButton = document.querySelector("#reprocess-entry-button");
   const exportEntryMarkdownLink = document.querySelector("#export-entry-markdown-link");
+  const exportEntryTextLink = document.querySelector("#export-entry-text-link");
+  const exportEntryPdfLink = document.querySelector("#export-entry-pdf-link");
   const reprocessDraftPanel = document.querySelector("#reprocess-draft-panel");
   const reprocessDraftTitle = document.querySelector("#reprocess-draft-title");
   const reprocessDraftSummary = document.querySelector("#reprocess-draft-summary");
@@ -545,7 +547,10 @@
     }));
     detailActions.hidden = actionItems.length === 0;
     detailTranscript.textContent = entry.raw_transcript;
-    exportEntryMarkdownLink.href = `/entries/${encodeURIComponent(entry.id)}/export?format=markdown`;
+    const encodedEntryId = encodeURIComponent(entry.id);
+    exportEntryMarkdownLink.href = `/entries/${encodedEntryId}/export?format=markdown`;
+    exportEntryTextLink.href = `/entries/${encodedEntryId}/export?format=text`;
+    exportEntryPdfLink.href = `/entries/${encodedEntryId}/export?format=pdf`;
   }
 
   function enterEditMode(initialValues = currentDetailEntry, statusNote = "") {
