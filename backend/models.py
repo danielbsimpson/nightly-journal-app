@@ -29,6 +29,7 @@ from backend.config import MAX_RECORDING_SECONDS
 MAX_TITLE_CHARS = 300
 MAX_SUMMARY_CHARS = 20_000
 MAX_TRANSCRIPT_CHARS = 100_000
+MAX_PROMPT_CHARS = 500
 MAX_TAG_CHARS = 64
 MAX_ACTION_ITEMS = 50
 MAX_ACTION_ITEM_CHARS = 500
@@ -64,6 +65,19 @@ def validate_action_items(items: list[str]) -> list[str]:
             )
         cleaned.append(stripped)
     return cleaned
+
+
+def validate_optional_prompt(value: str | None) -> str | None:
+    """Strip and validate an optional Prompt shown to the Author before recording."""
+
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("prompt must not be blank")
+    if len(stripped) > MAX_PROMPT_CHARS:
+        raise ValueError(f"prompt must be at most {MAX_PROMPT_CHARS} characters")
+    return stripped
 
 
 class Mood(str, Enum):
@@ -135,6 +149,7 @@ class EntryCreate(Draft):
         le=MAX_RECORDING_SECONDS,
         allow_inf_nan=False,
     )
+    prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
 
     @field_validator("raw_transcript")
     @classmethod
@@ -142,6 +157,11 @@ class EntryCreate(Draft):
         if not value.strip():
             raise ValueError("must not be blank")
         return value
+
+    @field_validator("prompt")
+    @classmethod
+    def _validate_prompt(cls, value: str | None) -> str | None:
+        return validate_optional_prompt(value)
 
 
 class Entry(EntryCreate):

@@ -128,6 +128,30 @@
           </p>
         </div>
 
+        <div class="prompt-picker" id="prompt-picker" aria-label="Optional Prompt">
+          <div class="prompt-trigger-row" id="prompt-trigger-row">
+            <button class="text-button prompt-show-button" id="show-prompt-button" type="button">
+              Show a prompt
+            </button>
+          </div>
+          <div class="prompt-active-card" id="prompt-active-card" hidden>
+            <div class="prompt-card-header">
+              <p class="eyebrow">Optional Prompt</p>
+              <button class="text-button prompt-dismiss-button" id="dismiss-prompt-button" type="button">
+                Dismiss
+              </button>
+            </div>
+            <p class="active-prompt-text" id="active-prompt-text"></p>
+            <div class="prompt-controls">
+              <label class="visually-hidden" for="prompt-select">Choose a Prompt</label>
+              <select class="prompt-select" id="prompt-select"></select>
+              <button class="text-button prompt-cycle-button" id="cycle-prompt-button" type="button">
+                Another prompt
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div class="recording-panel">
           <div class="waveform-frame" id="waveform-frame" data-recording="false">
             <canvas id="waveform" aria-hidden="true"></canvas>
@@ -200,6 +224,10 @@
             </div>
           </div>
           <h3 id="draft-heading"></h3>
+          <div class="draft-prompt" id="draft-prompt-section" hidden>
+            <p class="eyebrow">Prompt</p>
+            <p class="draft-prompt-text" id="draft-prompt-text"></p>
+          </div>
           <p class="draft-summary" id="draft-summary"></p>
           <p class="draft-mood" id="draft-mood"></p>
           <ul class="draft-tags" id="draft-tags" aria-label="Draft tags"></ul>
@@ -239,6 +267,11 @@
                   <p class="detail-edited" id="detail-edited" hidden></p>
                 </div>
                 <ul class="draft-tags detail-tags" id="detail-tags" aria-label="Entry tags"></ul>
+
+                <div class="detail-section detail-prompt" id="detail-prompt-section" hidden>
+                  <p class="eyebrow">Prompt</p>
+                  <p class="detail-prompt-text" id="detail-prompt"></p>
+                </div>
 
                 <div class="detail-section">
                   <p class="eyebrow">Summary</p>

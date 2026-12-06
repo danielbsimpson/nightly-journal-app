@@ -68,6 +68,7 @@ from backend.llm import (
 )
 from backend.models import (
     MAX_EXISTING_TAGS,
+    MAX_PROMPT_CHARS,
     MAX_QUERY_CHARS,
     MAX_TAG_CHARS,
     MAX_TRANSCRIPT_CHARS,
@@ -79,7 +80,9 @@ from backend.models import (
     EntryUpdate,
     Insights,
     normalize_tags,
+    validate_optional_prompt,
 )
+from backend.prompts import DEFAULT_PROMPTS
 from backend.stt import (
     AudioTooLongError,
     AudioTooShortError,
@@ -104,6 +107,7 @@ class ProcessRequest(BaseModel):
 
     transcript: str = Field(min_length=1, max_length=MAX_TRANSCRIPT_CHARS)
     existing_tags: list[str] = Field(default_factory=list, max_length=MAX_EXISTING_TAGS)
+    prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
 
     @field_validator("transcript")
     @classmethod
@@ -116,6 +120,11 @@ class ProcessRequest(BaseModel):
     @classmethod
     def _validate_existing_tags(cls, tags: list[str]) -> list[str]:
         return normalize_tags(tags)
+
+    @field_validator("prompt")
+    @classmethod
+    def _validate_prompt(cls, value: str | None) -> str | None:
+        return validate_optional_prompt(value)
 
 
 _SAFE_RECORDING_SUFFIX = re.compile(r"\.[a-z0-9]{1,10}")
@@ -263,12 +272,17 @@ def create_app(
             "audio_duration_seconds": result.audio_duration_seconds,
         }
 
+    @app.get("/prompts", response_model=list[str])
+    def list_prompts() -> list[str]:
+        return list(DEFAULT_PROMPTS)
+
     @app.post("/process", response_model=Draft)
     def process(request: ProcessRequest) -> Draft | JSONResponse:
         return _run_processing(
             request.transcript,
             app.state.settings,
             existing_tags=request.existing_tags,
+            prompt=request.prompt,
             endpoint="/process",
             transport=app.state.llm_transport,
         )
@@ -407,6 +421,7 @@ def create_app(
             entry.raw_transcript,
             app.state.settings,
             existing_tags=app.state.entry_index.preferred_tags(),
+            prompt=entry.prompt,
             endpoint=f"/entries/{entry_id}/reprocess",
             transport=app.state.llm_transport,
         )
@@ -437,22 +452,17 @@ def _run_processing(
     settings: Settings,
     *,
     existing_tags: list[str],
+    prompt: str | None = None,
     endpoint: str,
     transport: httpx.BaseTransport | None = None,
 ) -> Draft | JSONResponse:
+    kwargs: dict = {"existing_tags": existing_tags}
+    if prompt is not None:
+        kwargs["prompt"] = prompt
+    if transport is not None:
+        kwargs["transport"] = transport
     try:
-        if transport is None:
-            return process_transcript(
-                transcript,
-                settings,
-                existing_tags=existing_tags,
-            )
-        return process_transcript(
-            transcript,
-            settings,
-            existing_tags=existing_tags,
-            transport=transport,
-        )
+        return process_transcript(transcript, settings, **kwargs)
     except tuple(_PROCESS_ERRORS) as error:
         status, code, message = _PROCESS_ERRORS[type(error)]
         logger.error("%s failed with %s: %s", endpoint, code, error)

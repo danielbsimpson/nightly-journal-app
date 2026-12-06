@@ -1415,3 +1415,240 @@ def test_browser_export_links_download_json_markdown_and_zip(monkeypatch, tmp_pa
         assert single_pdf_resp.headers["content-type"] == "application/pdf"
         assert single_pdf_resp.content.startswith(b"%PDF-1.4\n")
         assert b"Exportable Evening" in single_pdf_resp.content
+
+
+def test_browser_optional_prompt_flow_and_detail_display(monkeypatch, tmp_path):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chromium-based browser available for headless acceptance tests.")
+
+    from backend import stt
+    from backend.prompts import DEFAULT_PROMPTS
+
+    journals_dir = tmp_path / "journal"
+    # Pre-seed a legacy Entry JSON file without a `prompt` field.
+    legacy_entry = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 6, 14, 21, 0).astimezone(),
+        title="Entry Without Prompt",
+        mood="neutral",
+        tags=["quiet", "evening", "rest"],
+        summary="A regular evening without a prompt.",
+        raw_transcript="Just a normal quiet night.",
+    )
+    assert "prompt" not in legacy_entry
+
+    transcript_text = "I appreciated the quiet walk after dinner."
+    chosen_prompt = DEFAULT_PROMPTS[2]
+    process_calls: list[dict] = []
+
+    class _FakeTranscriber:
+        device = "cpu"
+
+        def transcribe(self, audio_path):
+            return stt.TranscriptionResult(
+                transcript=transcript_text,
+                audio_duration_seconds=14.0,
+            )
+
+    def fake_process_transcript(transcript, settings, *, existing_tags=(), prompt=None, **kwargs):
+        process_calls.append({"transcript": transcript, "prompt": prompt})
+        return Draft(
+            title="Quiet Dinner Walk",
+            summary="A quiet walk after dinner helped me unwind.",
+            mood="grateful",
+            tags=["evening", "walking", "gratitude"],
+            action_items=[],
+        )
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: _FakeTranscriber())
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: True)
+    monkeypatch.setattr(main, "process_transcript", fake_process_transcript)
+
+    app = main.create_app(Settings(journals_dir=str(journals_dir), day_boundary_hour=4))
+
+    async def _run(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 900)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 1 "
+                "&& !document.querySelector('#record-button').disabled "
+                "&& !document.querySelector('#show-prompt-button').disabled"
+            )
+
+            # 1. Default state: no Prompt active, recording button is immediately usable
+            initial = await page.evaluate(
+                """(() => ({
+                    showBtnHidden: document.querySelector('#show-prompt-button').hidden,
+                    activeCardHidden: document.querySelector('#prompt-active-card').hidden,
+                    recordDisabled: document.querySelector('#record-button').disabled,
+                }))()"""
+            )
+            assert initial == {
+                "showBtnHidden": False,
+                "activeCardHidden": True,
+                "recordDisabled": False,
+            }
+
+            # 2. Show, cycle, select, and dismiss a Prompt
+            await page.evaluate("document.querySelector('#show-prompt-button').click()")
+            await page.wait_for("document.querySelector('#prompt-active-card').hidden === false")
+            first_prompt = await page.evaluate(
+                "document.querySelector('#active-prompt-text').textContent"
+            )
+            assert first_prompt == DEFAULT_PROMPTS[0]
+
+            await page.evaluate("document.querySelector('#cycle-prompt-button').click()")
+            second_prompt = await page.evaluate(
+                "document.querySelector('#active-prompt-text').textContent"
+            )
+            assert second_prompt == DEFAULT_PROMPTS[1]
+
+            await page.evaluate(
+                f"""(() => {{
+                    const select = document.querySelector('#prompt-select');
+                    select.value = {json.dumps(chosen_prompt)};
+                    select.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                }})()"""
+            )
+            selected_prompt = await page.evaluate(
+                "document.querySelector('#active-prompt-text').textContent"
+            )
+            assert selected_prompt == chosen_prompt
+
+            await page.evaluate("document.querySelector('#dismiss-prompt-button').click()")
+            dismissed = await page.evaluate(
+                """(() => ({
+                    showBtnHidden: document.querySelector('#show-prompt-button').hidden,
+                    activeCardHidden: document.querySelector('#prompt-active-card').hidden,
+                }))()"""
+            )
+            assert dismissed == {"showBtnHidden": False, "activeCardHidden": True}
+
+            # 3. Re-enable and choose a Prompt, then record -> transcribe -> process -> save
+            await page.evaluate("document.querySelector('#show-prompt-button').click()")
+            await page.evaluate(
+                f"""(() => {{
+                    const select = document.querySelector('#prompt-select');
+                    select.value = {json.dumps(chosen_prompt)};
+                    select.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                }})()"""
+            )
+
+            # Stub browser media capture so the real UI recording flow runs end-to-end
+            await page.evaluate(
+                """(() => {
+                    Object.defineProperty(navigator, 'mediaDevices', {
+                        configurable: true,
+                        value: {
+                            getUserMedia: async () => ({
+                                getAudioTracks: () => [{ stop() {} }],
+                                getTracks: () => [{ stop() {} }],
+                            }),
+                        },
+                    });
+                    class FakeMediaRecorder extends EventTarget {
+                        constructor() {
+                            super();
+                            this.state = 'inactive';
+                            this.mimeType = 'audio/webm';
+                        }
+                        static isTypeSupported() { return true; }
+                        start() { this.state = 'recording'; }
+                        stop() {
+                            this.state = 'inactive';
+                            const dataEvent = new Event('dataavailable');
+                            dataEvent.data = new Blob(['fake-audio'], { type: 'audio/webm' });
+                            this.dispatchEvent(dataEvent);
+                            this.dispatchEvent(new Event('stop'));
+                        }
+                    }
+                    window.MediaRecorder = FakeMediaRecorder;
+                })()"""
+            )
+
+            await page.evaluate("document.querySelector('#record-button').click()")
+            await page.wait_for(
+                "document.querySelector('#record-button').getAttribute('aria-pressed') === 'true'"
+            )
+            await page.evaluate("document.querySelector('#record-button').click()")
+            await page.wait_for("document.querySelector('#review-panel').hidden === false")
+
+            await page.evaluate("document.querySelector('#transcribe-button').click()")
+            await page.wait_for(
+                "document.querySelector('#transcript-panel').hidden === false "
+                "&& document.querySelector('#transcript-text').value.length > 0"
+            )
+            await page.evaluate("document.querySelector('#process-button').click()")
+            await page.wait_for("document.querySelector('#draft-panel').hidden === false")
+
+            draft_state = await page.evaluate(
+                """(() => ({
+                    promptSectionHidden: document.querySelector('#draft-prompt-section').hidden,
+                    promptText: document.querySelector('#draft-prompt-text').textContent,
+                    transcriptValue: document.querySelector('#transcript-text').value,
+                }))()"""
+            )
+            assert draft_state["promptSectionHidden"] is False
+            assert draft_state["promptText"] == chosen_prompt
+            assert draft_state["transcriptValue"] == transcript_text
+            assert chosen_prompt not in draft_state["transcriptValue"]
+
+            await page.evaluate("document.querySelector('#save-entry-button').click()")
+            await page.wait_for("document.querySelectorAll('.entry-list-item').length === 2")
+
+            # After saving, the Prompt picker resets so the next Recording defaults to no Prompt
+            after_save_prompt = await page.evaluate(
+                """(() => ({
+                    showBtnHidden: document.querySelector('#show-prompt-button').hidden,
+                    activeCardHidden: document.querySelector('#prompt-active-card').hidden,
+                }))()"""
+            )
+            assert after_save_prompt == {"showBtnHidden": False, "activeCardHidden": True}
+
+            # 4. Open newly saved Entry with Prompt -> Prompt section shown, Transcript clean
+            await page.evaluate(
+                """Array.from(document.querySelectorAll('.entry-list-item'))
+                    .find((el) => el.textContent.includes('Quiet Dinner Walk'))
+                    .click()"""
+            )
+            await page.wait_for(
+                "document.querySelector('#entry-detail-view').hidden === false "
+                "&& document.querySelector('#detail-title').textContent === 'Quiet Dinner Walk'"
+            )
+            detail_with = await page.evaluate(
+                """(() => ({
+                    promptHidden: document.querySelector('#detail-prompt-section').hidden,
+                    promptText: document.querySelector('#detail-prompt').textContent,
+                    transcript: document.querySelector('#detail-transcript').textContent,
+                }))()"""
+            )
+            assert detail_with == {
+                "promptHidden": False,
+                "promptText": chosen_prompt,
+                "transcript": transcript_text,
+            }
+
+            # 5. Open legacy Entry without Prompt -> Prompt section omitted
+            await page.evaluate(
+                f"""document.querySelector(".entry-list-item[data-entry-id='{legacy_entry["id"]}']").click()"""
+            )
+            await page.wait_for(
+                "document.querySelector('#detail-title').textContent === 'Entry Without Prompt'"
+            )
+            detail_without = await page.evaluate(
+                """(() => ({
+                    promptHidden: document.querySelector('#detail-prompt-section').hidden,
+                    promptText: document.querySelector('#detail-prompt').textContent,
+                }))()"""
+            )
+            assert detail_without == {"promptHidden": True, "promptText": ""}
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run(ws_url, server.url))
+
+    assert len(process_calls) == 1
+    assert process_calls[0]["prompt"] == chosen_prompt
+    assert process_calls[0]["transcript"] == transcript_text
+

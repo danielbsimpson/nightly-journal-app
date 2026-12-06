@@ -39,7 +39,9 @@ SYSTEM_PROMPT = (
     "You are a thoughtful, non-judgmental journaling assistant. The author "
     "speaks their thoughts aloud; you turn the raw spoken transcript into a "
     "structured journal draft. You never advise, diagnose, or judge — you "
-    "condense and reflect back what was said, in the author's own voice.\n"
+    "condense and reflect back what was said, in the author's own voice. "
+    "If an optional Prompt is provided, use it only as context for what the "
+    "author was responding to; base the draft on the transcript.\n"
     "Return ONLY a JSON object with these fields:\n"
     "- title: a short, meaningful title (max 10 words)\n"
     "- summary: a clear, first-person summary (2-4 sentences) condensing the "
@@ -94,6 +96,7 @@ def process_transcript(
     settings: Settings,
     *,
     existing_tags: Sequence[str] = (),
+    prompt: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> Draft:
     """Turn a Transcript into a Draft via llama-server. Never touches disk.
@@ -110,7 +113,7 @@ def process_transcript(
     deadline = time.monotonic() + PROCESS_DEADLINE_SECONDS
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": _user_prompt(transcript, existing_tags)},
+        {"role": "user", "content": _user_prompt(transcript, existing_tags, prompt=prompt)},
     ]
 
     with httpx.Client(transport=transport) as client:
@@ -133,7 +136,12 @@ def process_transcript(
                 ) from repair_error
 
 
-def _user_prompt(transcript: str, existing_tags: Sequence[str]) -> str:
+def _user_prompt(
+    transcript: str,
+    existing_tags: Sequence[str],
+    *,
+    prompt: str | None = None,
+) -> str:
     parts = []
     if existing_tags:
         # Preferred vocabulary: without it the model invents `mental health`,
@@ -141,6 +149,8 @@ def _user_prompt(transcript: str, existing_tags: Sequence[str]) -> str:
         parts.append(
             "Prefer these existing tags where they fit: " + ", ".join(existing_tags)
         )
+    if prompt and prompt.strip():
+        parts.append(f'Prompt (context only): "{prompt.strip()}"')
     parts.append(f'Transcript: "{transcript}"')
     return "\n\n".join(parts)
 

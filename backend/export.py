@@ -95,8 +95,12 @@ def _render_entry_markdown_body(entry: Entry, *, day_boundary_hour: int = 4) -> 
     sections = [
         f"# {entry.title}",
         f"**Journal Day:** {day.isoformat()} · **Mood:** {entry.mood.value} ({valence_label}) · **Tags:** {tags_line}",
-        f"## Summary\n\n{entry.summary}",
     ]
+
+    if entry.prompt:
+        sections.append(f"## Prompt\n\n{entry.prompt}")
+
+    sections.append(f"## Summary\n\n{entry.summary}")
 
     if entry.action_items:
         items_md = "\n".join(f"- {item}" for item in entry.action_items)
@@ -188,8 +192,10 @@ def render_entry_text(entry: Entry, *, day_boundary_hour: int = 4) -> str:
     sections = [
         entry.title,
         "\n".join(meta_lines),
-        f"Summary\n{entry.summary}",
     ]
+    if entry.prompt:
+        sections.append(f"Prompt\n{entry.prompt}")
+    sections.append(f"Summary\n{entry.summary}")
     if entry.action_items:
         items_text = "\n".join(f"- {item}" for item in entry.action_items)
         sections.append(f"Action Items\n{items_text}")
@@ -413,6 +419,10 @@ def render_entry_pdf(entry: Entry, *, day_boundary_hour: int = 4) -> bytes:
         wrapped_meta.extend(_wrap_pdf_paragraph(meta_line, _PDF_META_STYLE))
     _write_lines(wrapped_meta, _PDF_META_STYLE)
     _write_rule()
+
+    if entry.prompt:
+        _write_lines(["Prompt"], _PDF_HEADING_STYLE)
+        _write_lines(_wrap_pdf_paragraph(entry.prompt, _PDF_BODY_STYLE), _PDF_BODY_STYLE)
 
     _write_lines(["Summary"], _PDF_HEADING_STYLE)
     _write_lines(_wrap_pdf_paragraph(entry.summary, _PDF_BODY_STYLE), _PDF_BODY_STYLE)

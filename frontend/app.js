@@ -1,5 +1,15 @@
 (() => {
   const recordButton = document.querySelector("#record-button");
+  const showPromptButton = document.querySelector("#show-prompt-button");
+  const promptActiveCard = document.querySelector("#prompt-active-card");
+  const activePromptText = document.querySelector("#active-prompt-text");
+  const promptSelect = document.querySelector("#prompt-select");
+  const cyclePromptButton = document.querySelector("#cycle-prompt-button");
+  const dismissPromptButton = document.querySelector("#dismiss-prompt-button");
+  const draftPromptSection = document.querySelector("#draft-prompt-section");
+  const draftPromptText = document.querySelector("#draft-prompt-text");
+  const detailPromptSection = document.querySelector("#detail-prompt-section");
+  const detailPrompt = document.querySelector("#detail-prompt");
   const recordButtonLabel = document.querySelector("#record-button-label");
   const recordingHint = document.querySelector("#recording-hint");
   const recordingStatus = document.querySelector("#recording-status");
@@ -121,6 +131,9 @@
   let audioDurationSeconds = null;
   let entries = [];
   let availableTags = [];
+  let availablePrompts = [];
+  let activePrompt = null;
+  let activePromptIndex = 0;
   let searchQuery = "";
   let activeTagFilter = null;
   let entriesRequestToken = 0;
@@ -527,6 +540,12 @@
     }).format(parsed);
   }
 
+  function renderOptionalPrompt(section, textElement, promptText) {
+    const cleaned = typeof promptText === "string" ? promptText.trim() : "";
+    textElement.textContent = cleaned;
+    section.hidden = !cleaned;
+  }
+
   function renderDetailEntry(entry) {
     detailTitle.textContent = entry.title;
     const timeLabel = formatEntryTime(entry.created_at);
@@ -550,6 +569,7 @@
       item.textContent = tag;
       return item;
     }));
+    renderOptionalPrompt(detailPromptSection, detailPrompt, entry.prompt);
     detailSummary.textContent = entry.summary;
 
     const actionItems = Array.isArray(entry.action_items) ? entry.action_items : [];
@@ -1229,8 +1249,95 @@
     await tagsPromise;
   }
 
+  async function loadPrompts() {
+    try {
+      const response = await fetch("/prompts", { headers: { Accept: "application/json" } });
+      if (!response.ok) {
+        return;
+      }
+      const data = await response.json();
+      if (!Array.isArray(data)) {
+        return;
+      }
+      availablePrompts = data.filter((item) => typeof item === "string" && item.trim());
+      promptSelect.replaceChildren(...availablePrompts.map((promptText) => {
+        const option = document.createElement("option");
+        option.value = promptText;
+        option.textContent = promptText;
+        return option;
+      }));
+      renderPromptPicker();
+      updateControls();
+    } catch {
+      // Optional Prompts stay hidden if the catalog cannot be loaded.
+    }
+  }
+
+  function renderPromptPicker() {
+    const hasPrompts = availablePrompts.length > 0;
+    if (!hasPrompts || !activePrompt) {
+      showPromptButton.hidden = !hasPrompts;
+      promptActiveCard.hidden = true;
+      activePromptText.textContent = "";
+      return;
+    }
+    showPromptButton.hidden = true;
+    promptActiveCard.hidden = false;
+    activePromptText.textContent = activePrompt;
+    if (promptSelect.value !== activePrompt) {
+      promptSelect.value = activePrompt;
+    }
+  }
+
+  function showPrompt() {
+    if (availablePrompts.length === 0) {
+      return;
+    }
+    activePromptIndex = Math.max(0, Math.min(activePromptIndex, availablePrompts.length - 1));
+    activePrompt = availablePrompts[activePromptIndex];
+    renderPromptPicker();
+    updateControls();
+  }
+
+  function cyclePrompt() {
+    if (availablePrompts.length === 0) {
+      return;
+    }
+    activePromptIndex = (activePromptIndex + 1) % availablePrompts.length;
+    activePrompt = availablePrompts[activePromptIndex];
+    renderPromptPicker();
+  }
+
+  function selectPrompt(promptText) {
+    const idx = availablePrompts.indexOf(promptText);
+    if (idx === -1) {
+      return;
+    }
+    activePromptIndex = idx;
+    activePrompt = availablePrompts[idx];
+    renderPromptPicker();
+  }
+
+  function dismissPrompt() {
+    activePrompt = null;
+    renderPromptPicker();
+    updateControls();
+  }
+
   function updateControls() {
     const isRecording = mediaRecorder?.state === "recording";
+    const promptLocked = isRecording
+      || Boolean(recordingBlob)
+      || (Boolean(transcriptText.value.trim()) && !draftSaved)
+      || (currentDraft !== null && !draftSaved)
+      || processingInProgress
+      || transcriptionInProgress
+      || microphoneRequestInProgress
+      || savingInProgress;
+    showPromptButton.disabled = promptLocked || availablePrompts.length === 0;
+    promptSelect.disabled = promptLocked;
+    cyclePromptButton.disabled = promptLocked || availablePrompts.length < 2;
+    dismissPromptButton.disabled = promptLocked;
     recordButton.disabled = !isRecording && (
       !transcriptionReady
       || Boolean(recordingBlob)
@@ -1419,6 +1526,7 @@
     transcriptPanel.hidden = true;
     transcriptText.value = "";
     clearDraftElements(recordDraftElements);
+    renderOptionalPrompt(draftPromptSection, draftPromptText, null);
     draftCommitActions.hidden = true;
     draftMessage.textContent = "";
     draftMessage.dataset.error = "false";
@@ -1442,6 +1550,7 @@
     draftCommitActions.hidden = false;
     draftMessage.textContent = "";
     draftMessage.dataset.error = "false";
+    renderOptionalPrompt(draftPromptSection, draftPromptText, activePrompt);
     populateDraftElements(recordDraftElements, draft);
   }
 
@@ -1665,10 +1774,13 @@
     updateControls();
 
     try {
+      const payload = activePrompt
+        ? { transcript, prompt: activePrompt }
+        : { transcript };
       const response = await fetch("/process", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transcript }),
+        body: JSON.stringify(payload),
       });
       const result = await response.json();
 
@@ -1713,6 +1825,7 @@
           ...currentDraft,
           raw_transcript: transcriptText.value,
           audio_duration_seconds: audioDurationSeconds,
+          ...(activePrompt ? { prompt: activePrompt } : {}),
         }),
       });
       let result = null;
@@ -1730,6 +1843,8 @@
       }
 
       draftSaved = true;
+      activePrompt = null;
+      renderPromptPicker();
       draftEyebrow.textContent = "Saved entry";
       draftCommitActions.hidden = true;
       draftMessage.textContent = "Entry saved to your journal.";
@@ -1752,6 +1867,7 @@
     currentDraft = null;
     draftSaved = false;
     draftPanel.hidden = true;
+    renderOptionalPrompt(draftPromptSection, draftPromptText, null);
     draftMessage.textContent = "";
     draftMessage.dataset.error = "false";
     draftCommitActions.hidden = true;
@@ -1818,6 +1934,12 @@
     await startRecording();
   });
 
+  showPromptButton.addEventListener("click", showPrompt);
+  cyclePromptButton.addEventListener("click", cyclePrompt);
+  dismissPromptButton.addEventListener("click", dismissPrompt);
+  promptSelect.addEventListener("change", () => {
+    selectPrompt(promptSelect.value);
+  });
   transcribeButton.addEventListener("click", transcribeRecording);
   processButton.addEventListener("click", processTranscript);
   saveEntryButton.addEventListener("click", saveDraft);
@@ -1864,7 +1986,9 @@
   });
 
   resizeWaveform();
+  renderPromptPicker();
   updateControls();
   loadHealth();
   loadEntries();
+  loadPrompts();
 })();
