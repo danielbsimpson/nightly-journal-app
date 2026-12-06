@@ -1023,3 +1023,155 @@ def test_reprocess_entry_maps_processing_errors_without_modifying_entry(
         assert "secret cuda trace" not in response.text
         assert entry_file.read_text(encoding="utf-8") == disk_before
         assert client.get(f"/entries/{created['id']}").json()["title"] == ENTRY_PAYLOAD["title"]
+
+
+# ─── GET /entries search & tag filtering, GET /tags ─────────────────────
+
+def test_entries_search_matches_titles_and_summaries_only(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        title_match = client.post(
+            "/entries",
+            json={
+                **ENTRY_PAYLOAD,
+                "title": "Evening Marathon Prep",
+                "summary": "Felt steady during stretching.",
+                "tags": ["running", "training", "health"],
+                "raw_transcript": "Spoke about shoes.",
+            },
+        ).json()
+        summary_match = client.post(
+            "/entries",
+            json={
+                **ENTRY_PAYLOAD,
+                "title": "Quiet Sunday",
+                "summary": "Planned my autumn marathon training blocks over coffee.",
+                "tags": ["planning", "coffee", "rest"],
+                "raw_transcript": "Quiet morning at the kitchen table.",
+            },
+        ).json()
+        transcript_only = client.post(
+            "/entries",
+            json={
+                **ENTRY_PAYLOAD,
+                "title": "Work Catch-up",
+                "summary": "Wrapped up the release checklist.",
+                "tags": ["work", "focus", "release"],
+                "raw_transcript": "I briefly thought about a marathon but stayed at my desk.",
+            },
+        ).json()
+
+        # Case-insensitive keyword search matches Title and Summary, not Transcript
+        matched = client.get("/entries", params={"q": "MARATHON"}).json()
+        assert {item["id"] for item in matched} == {title_match["id"], summary_match["id"]}
+
+        # Multi-keyword query matches across Title + Summary
+        multi = client.get("/entries", params={"q": "marathon stretching"}).json()
+        assert [item["id"] for item in multi] == [title_match["id"]]
+
+        # No results returns empty list
+        assert client.get("/entries", params={"q": "astronomy"}).json() == []
+
+        # Blank or omitted query restores full list
+        full_blank = client.get("/entries", params={"q": "   "}).json()
+        assert {item["id"] for item in full_blank} == {
+            title_match["id"],
+            summary_match["id"],
+            transcript_only["id"],
+        }
+
+
+def test_entries_filter_by_tag_and_combine_with_search(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        run_work = client.post(
+            "/entries",
+            json={
+                **ENTRY_PAYLOAD,
+                "title": "Evening Run After Sprint",
+                "summary": "Cleared my head after a long release day.",
+                "tags": ["running", "work", "wellbeing"],
+            },
+        ).json()
+        run_rest = client.post(
+            "/entries",
+            json={
+                **ENTRY_PAYLOAD,
+                "title": "Trail Run",
+                "summary": "Easy miles in the park with friends.",
+                "tags": ["running", "friends", "rest"],
+            },
+        ).json()
+        work_only = client.post(
+            "/entries",
+            json={
+                **ENTRY_PAYLOAD,
+                "title": "Design Review",
+                "summary": "Good feedback on the API contract.",
+                "tags": ["work", "planning", "focus"],
+            },
+        ).json()
+
+        # Tag filter is case-insensitive and matches exact Tag membership
+        by_tag = client.get("/entries", params={"tag": "  RUNNING  "}).json()
+        assert {item["id"] for item in by_tag} == {run_work["id"], run_rest["id"]}
+
+        # Partial tag string does not match
+        assert client.get("/entries", params={"tag": "run"}).json() == []
+
+        # Combined search + tag narrows to intersection
+        combined = client.get("/entries", params={"q": "release", "tag": "running"}).json()
+        assert [item["id"] for item in combined] == [run_work["id"]]
+
+        # Combined criteria with no overlap returns empty list
+        assert client.get("/entries", params={"q": "park", "tag": "work"}).json() == []
+
+        # Clearing filters returns all Entries
+        cleared = client.get("/entries", params={"q": "", "tag": "   "}).json()
+        assert {item["id"] for item in cleared} == {
+            run_work["id"],
+            run_rest["id"],
+            work_only["id"],
+        }
+
+        # GET /tags returns active Tags ordered by frequency then alphabetically
+        tags_response = client.get("/tags")
+        assert tags_response.status_code == 200
+        tags_list = tags_response.json()
+        assert tags_list[:2] == ["running", "work"]
+        assert set(tags_list) == {
+            "running",
+            "work",
+            "wellbeing",
+            "friends",
+            "rest",
+            "planning",
+            "focus",
+        }
+
+        # Editing Summary/Tags updates search and tag filtering immediately
+        client.patch(
+            f"/entries/{work_only['id']}",
+            json={
+                "summary": "Discussed park trail routes for the weekend.",
+                "tags": ["running", "planning", "focus"],
+            },
+        )
+        after_edit = client.get("/entries", params={"q": "park", "tag": "running"}).json()
+        assert {item["id"] for item in after_edit} == {run_rest["id"], work_only["id"]}
+
+

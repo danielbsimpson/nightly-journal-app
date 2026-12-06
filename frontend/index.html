@@ -36,6 +36,22 @@
               + New entry
             </button>
           </div>
+          <div class="entries-filters" id="entries-filters" aria-label="Search and filter entries">
+            <label class="visually-hidden" for="entries-search">Search entries</label>
+            <input
+              id="entries-search"
+              class="entries-search-input"
+              type="search"
+              placeholder="Search titles &amp; summaries…"
+              autocomplete="off"
+            >
+            <div class="tag-filter-bar" id="tag-filter-bar" role="group" aria-label="Filter by tag" hidden></div>
+            <div class="filter-actions-row" id="filter-actions-row" hidden>
+              <button class="text-button clear-filters-button" id="clear-filters-button" type="button">
+                Clear filters
+              </button>
+            </div>
+          </div>
           <p class="entries-status" id="entries-status" role="status" aria-live="polite">
             Loading entries…
           </p>

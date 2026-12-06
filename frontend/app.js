@@ -37,6 +37,10 @@
   const dateLabel = document.querySelector("#today-label");
   const entriesList = document.querySelector("#entries-list");
   const entriesStatus = document.querySelector("#entries-status");
+  const entriesSearchInput = document.querySelector("#entries-search");
+  const tagFilterBar = document.querySelector("#tag-filter-bar");
+  const filterActionsRow = document.querySelector("#filter-actions-row");
+  const clearFiltersButton = document.querySelector("#clear-filters-button");
   const newEntryButton = document.querySelector("#new-entry-button");
   const recordView = document.querySelector("#record-view");
   const entryDetailView = document.querySelector("#entry-detail-view");
@@ -99,6 +103,11 @@
   let draftSaved = false;
   let audioDurationSeconds = null;
   let entries = [];
+  let availableTags = [];
+  let searchQuery = "";
+  let activeTagFilter = null;
+  let entriesRequestToken = 0;
+  let tagsRequestToken = 0;
   let selectedEntryId = null;
   let currentDetailEntry = null;
   let detailRequestToken = 0;
@@ -185,14 +194,95 @@
     });
   }
 
-  function renderEntriesList() {
-    if (entries.length === 0) {
-      entriesList.replaceChildren();
-      setStatusMessage(entriesStatus, "No saved entries yet.");
+  function hasActiveFilters() {
+    return Boolean(searchQuery.trim() || activeTagFilter);
+  }
+
+  function updateFilterControls() {
+    filterActionsRow.hidden = !hasActiveFilters();
+    tagFilterBar.querySelectorAll(".tag-filter-chip").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.tag === activeTagFilter));
+    });
+  }
+
+  function renderTagFilters() {
+    const tagsToShow = [...availableTags];
+    if (activeTagFilter && !tagsToShow.includes(activeTagFilter)) {
+      tagsToShow.push(activeTagFilter);
+    }
+
+    if (tagsToShow.length === 0) {
+      tagFilterBar.replaceChildren();
+      tagFilterBar.hidden = true;
+      updateFilterControls();
       return;
     }
 
-    setStatusMessage(entriesStatus, "");
+    const fragment = document.createDocumentFragment();
+    for (const tag of tagsToShow) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "tag-filter-chip";
+      chip.dataset.tag = tag;
+      chip.textContent = tag;
+      chip.setAttribute("aria-pressed", String(tag === activeTagFilter));
+      chip.addEventListener("click", () => {
+        const wasOrphan = activeTagFilter === tag && !availableTags.includes(tag);
+        activeTagFilter = activeTagFilter === tag ? null : tag;
+        if (wasOrphan) {
+          renderTagFilters();
+        } else {
+          updateFilterControls();
+        }
+        loadEntries({ refreshTags: false });
+      });
+      fragment.appendChild(chip);
+    }
+    tagFilterBar.replaceChildren(fragment);
+    tagFilterBar.hidden = false;
+    filterActionsRow.hidden = !hasActiveFilters();
+  }
+
+  function clearFilters() {
+    if (!hasActiveFilters()) {
+      return;
+    }
+    searchQuery = "";
+    activeTagFilter = null;
+    entriesSearchInput.value = "";
+    renderTagFilters();
+    loadEntries({ refreshTags: false });
+  }
+
+  function renderEntriesList() {
+    updateFilterControls();
+    if (entries.length === 0) {
+      entriesList.replaceChildren();
+      if (hasActiveFilters()) {
+        const trimmedQuery = searchQuery.trim();
+        let emptyMessage;
+        if (trimmedQuery && activeTagFilter) {
+          emptyMessage = `No entries match "${trimmedQuery}" with tag "${activeTagFilter}".`;
+        } else if (trimmedQuery) {
+          emptyMessage = `No entries match "${trimmedQuery}".`;
+        } else {
+          emptyMessage = `No entries tagged "${activeTagFilter}".`;
+        }
+        setStatusMessage(entriesStatus, emptyMessage);
+      } else {
+        setStatusMessage(entriesStatus, "No saved entries yet.");
+      }
+      return;
+    }
+
+    if (hasActiveFilters()) {
+      const matchLabel = entries.length === 1
+        ? "1 matching entry"
+        : `${entries.length} matching entries`;
+      setStatusMessage(entriesStatus, matchLabel);
+    } else {
+      setStatusMessage(entriesStatus, "");
+    }
     const groups = new Map();
     for (const entry of entries) {
       const dayKey = entry.journal_day;
@@ -782,9 +872,40 @@
     }
   }
 
-  async function loadEntries() {
+  async function loadTags() {
+    const requestToken = ++tagsRequestToken;
     try {
-      const response = await fetch("/entries", { headers: { Accept: "application/json" } });
+      const response = await fetch("/tags", { headers: { Accept: "application/json" } });
+      if (!response.ok) {
+        return;
+      }
+      const data = await response.json();
+      if (requestToken !== tagsRequestToken || !Array.isArray(data)) {
+        return;
+      }
+      availableTags = data.filter((tag) => typeof tag === "string");
+      renderTagFilters();
+    } catch {
+      // Tag filter bar stays consistent with last known tags if a background refresh fails.
+    }
+  }
+
+  async function loadEntries({ refreshTags = true } = {}) {
+    const requestToken = ++entriesRequestToken;
+    const params = new URLSearchParams();
+    const trimmedQuery = searchQuery.trim();
+    if (trimmedQuery) {
+      params.set("q", trimmedQuery);
+    }
+    if (activeTagFilter) {
+      params.set("tag", activeTagFilter);
+    }
+    const queryString = params.toString();
+    const entriesUrl = queryString ? `/entries?${queryString}` : "/entries";
+
+    const tagsPromise = refreshTags ? loadTags() : Promise.resolve();
+    try {
+      const response = await fetch(entriesUrl, { headers: { Accept: "application/json" } });
       if (!response.ok) {
         throw new Error(`Could not load entries (HTTP ${response.status}).`);
       }
@@ -792,11 +913,18 @@
       if (!Array.isArray(data)) {
         throw new Error("The journal returned an invalid entries list.");
       }
+      if (requestToken !== entriesRequestToken) {
+        return;
+      }
       entries = data;
       renderEntriesList();
     } catch (error) {
+      if (requestToken !== entriesRequestToken) {
+        return;
+      }
       setStatusMessage(entriesStatus, error.message || "Could not load entries.", true);
     }
+    await tagsPromise;
   }
 
   function updateControls() {
@@ -1384,6 +1512,12 @@
   discardDraftButton.addEventListener("click", discardDraft);
   newEntryButton.addEventListener("click", showRecordView);
   backToRecordButton.addEventListener("click", showRecordView);
+  entriesSearchInput.addEventListener("input", () => {
+    searchQuery = entriesSearchInput.value;
+    updateFilterControls();
+    loadEntries({ refreshTags: false });
+  });
+  clearFiltersButton.addEventListener("click", clearFilters);
   editEntryButton.addEventListener("click", () => {
     enterEditMode();
   });

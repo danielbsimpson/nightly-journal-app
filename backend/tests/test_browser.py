@@ -961,3 +961,175 @@ def test_browser_reprocesses_entry_into_unsaved_draft_with_discard_apply_and_err
 
     with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
         asyncio.run(_run_assertions(ws_url, server.url))
+
+
+def test_browser_searches_entries_and_filters_by_tag(monkeypatch, tmp_path):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chrome/Edge browser executable found for browser-level test.")
+
+    journals_dir = tmp_path / "journal"
+    _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 18, 21, 0).astimezone(),
+        title="Evening Marathon Prep",
+        mood="hopeful",
+        tags=["running", "work", "wellbeing"],
+        summary="Felt steady during stretching after a long sprint review.",
+        raw_transcript="Spoke about shoes and sprint planning.",
+    )
+    _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 17, 20, 30).astimezone(),
+        title="Quiet Sunday Coffee",
+        mood="grateful",
+        tags=["running", "rest", "coffee"],
+        summary="Planned my autumn marathon training blocks in the park.",
+        raw_transcript="Quiet morning at the kitchen table.",
+    )
+    _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 16, 19, 15).astimezone(),
+        title="Release Checklist",
+        mood="reflective",
+        tags=["work", "focus", "release"],
+        summary="Wrapped up the backend milestones.",
+        raw_transcript="Briefly thought about a marathon but stayed at my desk.",
+    )
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: True)
+    app = main.create_app(Settings(journals_dir=str(journals_dir), day_boundary_hour=4))
+
+    async def _run_assertions(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 900)
+            await page.send("Page.navigate", {"url": base_url})
+
+            # 1. Initial load: all 3 Entries visible, tag chips populated, clear button hidden
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 3 "
+                "&& document.querySelectorAll('.tag-filter-chip').length >= 6"
+            )
+            initial = await page.evaluate(
+                """(() => ({
+                    titles: Array.from(document.querySelectorAll('.entry-item-title'))
+                        .map((el) => el.textContent),
+                    tags: Array.from(document.querySelectorAll('.tag-filter-chip'))
+                        .map((el) => el.dataset.tag),
+                    clearHidden: document.querySelector('#filter-actions-row').hidden,
+                }))()"""
+            )
+            assert initial["titles"] == [
+                "Evening Marathon Prep",
+                "Quiet Sunday Coffee",
+                "Release Checklist",
+            ]
+            assert "running" in initial["tags"]
+            assert "work" in initial["tags"]
+            assert initial["clearHidden"] is True
+
+            # 2. Search matches Title & Summary (not Transcript-only "Release Checklist")
+            await page.evaluate(
+                """(() => {
+                    const input = document.querySelector('#entries-search');
+                    input.value = 'marathon';
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                })()"""
+            )
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 2 "
+                "&& document.querySelector('#entries-status').textContent === '2 matching entries'"
+            )
+            search_state = await page.evaluate(
+                """(() => ({
+                    titles: Array.from(document.querySelectorAll('.entry-item-title'))
+                        .map((el) => el.textContent),
+                    clearHidden: document.querySelector('#filter-actions-row').hidden,
+                }))()"""
+            )
+            assert search_state["titles"] == [
+                "Evening Marathon Prep",
+                "Quiet Sunday Coffee",
+            ]
+            assert search_state["clearHidden"] is False
+
+            # 3. Combine search with Tag filter ("work") -> narrows to 1 Entry
+            await page.evaluate(
+                """document.querySelector('.tag-filter-chip[data-tag="work"]').click()"""
+            )
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 1 "
+                "&& document.querySelector('#entries-status').textContent === '1 matching entry'"
+            )
+            combined_state = await page.evaluate(
+                """(() => ({
+                    titles: Array.from(document.querySelectorAll('.entry-item-title'))
+                        .map((el) => el.textContent),
+                    workPressed: document.querySelector('.tag-filter-chip[data-tag="work"]')
+                        .getAttribute('aria-pressed'),
+                }))()"""
+            )
+            assert combined_state["titles"] == ["Evening Marathon Prep"]
+            assert combined_state["workPressed"] == "true"
+
+            # 4. Combined criteria with no results -> clear empty state
+            await page.evaluate(
+                """(() => {
+                    const input = document.querySelector('#entries-search');
+                    input.value = 'park';
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                })()"""
+            )
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 0 "
+                "&& document.querySelector('#entries-status').textContent.includes('park')"
+            )
+            empty_state = await page.evaluate(
+                """(() => ({
+                    status: document.querySelector('#entries-status').textContent,
+                    clearHidden: document.querySelector('#filter-actions-row').hidden,
+                }))()"""
+            )
+            assert empty_state["status"] == 'No entries match "park" with tag "work".'
+            assert empty_state["clearHidden"] is False
+
+            # 5. Clicking Clear filters restores full list and resets inputs
+            await page.evaluate(
+                "document.querySelector('#clear-filters-button').click()"
+            )
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 3 "
+                "&& document.querySelector('#filter-actions-row').hidden === true"
+            )
+            cleared_state = await page.evaluate(
+                """(() => ({
+                    searchValue: document.querySelector('#entries-search').value,
+                    pressedCount: document.querySelectorAll('.tag-filter-chip[aria-pressed="true"]').length,
+                    statusHidden: document.querySelector('#entries-status').hidden,
+                }))()"""
+            )
+            assert cleared_state["searchValue"] == ""
+            assert cleared_state["pressedCount"] == 0
+            assert cleared_state["statusHidden"] is True
+
+            # 6. Tag-only filter and toggling the active Tag chip off restores full list
+            await page.evaluate(
+                """document.querySelector('.tag-filter-chip[data-tag="rest"]').click()"""
+            )
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 1"
+            )
+            assert await page.evaluate(
+                "document.querySelector('.entry-item-title').textContent"
+            ) == "Quiet Sunday Coffee"
+
+            await page.evaluate(
+                """document.querySelector('.tag-filter-chip[data-tag="rest"]').click()"""
+            )
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 3"
+            )
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run_assertions(ws_url, server.url))

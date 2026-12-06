@@ -23,6 +23,7 @@ class _IndexedEntry:
     created_at: datetime
     edited_at: datetime | None
     title: str
+    summary: str
     mood: Mood
     tags: tuple[str, ...]
     audio_duration_seconds: float
@@ -34,10 +35,17 @@ class _IndexedEntry:
             created_at=entry.created_at,
             edited_at=entry.edited_at,
             title=entry.title,
+            summary=entry.summary,
             mood=entry.mood,
             tags=tuple(entry.tags),
             audio_duration_seconds=entry.audio_duration_seconds,
         )
+
+    def matches_query(self, terms: tuple[str, ...]) -> bool:
+        if not terms:
+            return True
+        haystack = f"{self.title}\n{self.summary}".lower()
+        return all(term in haystack for term in terms)
 
     def to_metadata(self, day_boundary_hour: int) -> EntryMetadata:
         return EntryMetadata(
@@ -77,20 +85,39 @@ class EntryIndex:
 
         return self._entries.pop(entry_id, None) is not None
 
-    def list_entries(self, day_boundary_hour: int = 4) -> list[EntryMetadata]:
+    def list_entries(
+        self,
+        day_boundary_hour: int = 4,
+        *,
+        query: str | None = None,
+        tag: str | None = None,
+    ) -> list[EntryMetadata]:
         """Return Entry metadata ordered newest-first with derived Journal Days."""
 
+        terms = tuple((query or "").strip().lower().split())
+        normalized_tag = (tag or "").strip().lower()
+        matched = [
+            item
+            for item in self._entries.values()
+            if (not normalized_tag or normalized_tag in item.tags)
+            and item.matches_query(terms)
+        ]
         ordered = sorted(
-            self._entries.values(),
+            matched,
             key=lambda item: (item.created_at, str(item.id)),
             reverse=True,
         )
         return [item.to_metadata(day_boundary_hour) for item in ordered]
 
-    def preferred_tags(self) -> list[str]:
+    def list_tags(self) -> list[str]:
         """Return unique Tags across active Entries, most frequent first."""
 
         counts: Counter[str] = Counter()
         for entry in self._entries.values():
             counts.update(entry.tags)
         return [tag for tag, _ in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]
+
+    def preferred_tags(self) -> list[str]:
+        """Return the Author's preferred Tag vocabulary for LLM prompting."""
+
+        return self.list_tags()

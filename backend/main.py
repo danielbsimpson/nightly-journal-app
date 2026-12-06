@@ -209,10 +209,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/entries", response_model=list[EntryMetadata])
-    def list_entries() -> list[EntryMetadata]:
+    def list_entries(
+        q: str | None = None,
+        tag: str | None = None,
+    ) -> list[EntryMetadata]:
         return app.state.entry_index.list_entries(
-            day_boundary_hour=app.state.settings.day_boundary_hour
+            day_boundary_hour=app.state.settings.day_boundary_hour,
+            query=q,
+            tag=tag,
         )
+
+    @app.get("/tags", response_model=list[str])
+    def list_tags() -> list[str]:
+        return app.state.entry_index.list_tags()
 
     @app.get("/entries/{entry_id}", response_model=EntryDetail)
     def get_entry(entry_id: UUID) -> EntryDetail:
