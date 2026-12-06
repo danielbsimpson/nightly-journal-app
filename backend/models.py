@@ -188,3 +188,36 @@ class EntryDetail(Entry):
     @property
     def valence(self) -> int:
         return self.mood.valence
+
+
+class MoodPoint(BaseModel):
+    """A single Entry's Mood positioned on the fixed Valence scale over time."""
+
+    entry_id: UUID
+    journal_day: date
+    created_at: datetime
+    title: str
+    mood: Mood
+
+    @computed_field
+    @property
+    def valence(self) -> int:
+        return self.mood.valence
+
+
+class TagCount(BaseModel):
+    """Usage frequency of a Tag across active Entries."""
+
+    tag: str
+    count: int
+
+
+class Insights(BaseModel):
+    """Aggregated Mood trends, frequent Tags, Streak, and totals for ``GET /insights``."""
+
+    total_entries: int
+    total_words: int
+    current_streak: int
+    current_journal_day: date
+    mood_over_time: list[MoodPoint]
+    frequent_tags: list[TagCount]

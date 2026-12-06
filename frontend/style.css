@@ -148,6 +148,23 @@ button {
   font-size: 9px;
 }
 
+.sidebar-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.insights-nav-button {
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+
+.insights-nav-button[aria-pressed="true"] {
+  background: rgb(217 166 135 / 16%);
+  color: var(--ink);
+}
+
 .new-entry-button {
   padding: 6px 0 6px 8px;
   font-weight: 600;
@@ -1068,6 +1085,229 @@ audio {
   list-style: disc;
 }
 
+.insights-status {
+  min-height: 16px;
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.insights-status[data-error="true"] {
+  color: #efa099;
+}
+
+.insights-body {
+  display: grid;
+  gap: 24px;
+  margin-top: 28px;
+}
+
+.insights-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.insight-stat-card {
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgb(12 18 24 / 24%);
+}
+
+.insight-stat-card .eyebrow {
+  font-size: 9px;
+}
+
+.insight-stat-value {
+  margin: 10px 0 6px;
+  color: var(--ink);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(22px, 2.8vw, 28px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.insight-stat-note {
+  margin: 0;
+  color: var(--soft);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.insights-empty-panel {
+  padding: 24px 20px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: rgb(12 18 24 / 18%);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.insights-empty-panel p {
+  margin: 0;
+}
+
+.insights-section {
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgb(12 18 24 / 22%);
+}
+
+.valence-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.valence-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.valence-legend-item[data-valence="1"] .mood-dot {
+  background: var(--success);
+}
+
+.valence-legend-item[data-valence="0"] .mood-dot {
+  background: var(--accent);
+}
+
+.valence-legend-item[data-valence="-1"] .mood-dot {
+  background: var(--danger);
+}
+
+.mood-chart-frame {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.mood-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.mood-chart-gridline {
+  stroke: rgb(236 229 218 / 12%);
+  stroke-width: 1;
+}
+
+.mood-chart-gridline--zero {
+  stroke: rgb(236 229 218 / 22%);
+  stroke-dasharray: 4 4;
+}
+
+.mood-chart-axis-label {
+  fill: var(--soft);
+  font-size: 11px;
+}
+
+.mood-chart-line {
+  fill: none;
+  stroke: rgb(217 166 135 / 55%);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.mood-chart-point {
+  cursor: pointer;
+  stroke: #172029;
+  stroke-width: 2;
+  transition: transform 140ms ease;
+}
+
+.mood-chart-point[data-valence="1"] {
+  fill: var(--success);
+}
+
+.mood-chart-point[data-valence="0"] {
+  fill: var(--accent);
+}
+
+.mood-chart-point[data-valence="-1"] {
+  fill: var(--danger);
+}
+
+.mood-chart-point:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+.insights-chart-note {
+  margin-top: 12px;
+}
+
+.frequent-tags-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.frequent-tag-button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(90px, 140px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgb(12 18 24 / 26%);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+
+.frequent-tag-button:hover {
+  border-color: rgb(217 166 135 / 45%);
+  background: rgb(217 166 135 / 10%);
+}
+
+.frequent-tag-button:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+.frequent-tag-name {
+  color: #d9b59f;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.frequent-tag-bar-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 6%);
+}
+
+.frequent-tag-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-bright));
+}
+
+.frequent-tag-count {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .page-footer {
   margin-top: auto;
   padding: 26px 0 30px;
@@ -1147,6 +1387,18 @@ audio {
   .readiness-list {
     grid-template-columns: 1fr;
     gap: 11px;
+  }
+
+  .insights-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .frequent-tag-button {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .frequent-tag-bar-track {
+    grid-column: 1 / -1;
   }
 
   .recording-panel {

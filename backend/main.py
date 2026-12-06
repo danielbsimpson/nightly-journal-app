@@ -19,6 +19,7 @@ import logging
 import os
 import tempfile
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -52,6 +53,7 @@ from backend.models import (
     EntryDetail,
     EntryMetadata,
     EntryUpdate,
+    Insights,
 )
 from backend.stt import (
     AudioTooLongError,
@@ -223,6 +225,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_tags() -> list[str]:
         return app.state.entry_index.list_tags()
 
+    @app.get("/insights", response_model=Insights)
+    def get_insights() -> Insights:
+        return app.state.entry_index.insights(
+            day_boundary_hour=app.state.settings.day_boundary_hour,
+            now=_current_time(),
+        )
+
     @app.get("/entries/{entry_id}", response_model=EntryDetail)
     def get_entry(entry_id: UUID) -> EntryDetail:
         entry = load_entry(entry_id, Path(app.state.settings.journals_dir))
@@ -316,6 +325,10 @@ def _run_processing(
             status_code=status,
             content={"error": {"code": code, "message": message, "retryable": True}},
         )
+
+
+def _current_time() -> datetime:
+    return datetime.now(timezone.utc)  # noqa: UP017
 
 
 def _entry_detail(entry: Entry, day_boundary_hour: int) -> EntryDetail:

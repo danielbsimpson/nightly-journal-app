@@ -32,9 +32,19 @@
               <p class="eyebrow">Archive</p>
               <h2 id="entries-heading">Entries</h2>
             </div>
-            <button class="text-button new-entry-button" id="new-entry-button" type="button">
-              + New entry
-            </button>
+            <div class="sidebar-header-actions">
+              <button
+                class="text-button insights-nav-button"
+                id="insights-button"
+                type="button"
+                aria-pressed="false"
+              >
+                Insights
+              </button>
+              <button class="text-button new-entry-button" id="new-entry-button" type="button">
+                + New entry
+              </button>
+            </div>
           </div>
           <div class="entries-filters" id="entries-filters" aria-label="Search and filter entries">
             <label class="visually-hidden" for="entries-search">Search entries</label>
@@ -331,6 +341,82 @@
                 </div>
               </div>
             </article>
+          </section>
+
+          <section class="journal-card insights-card" id="insights-view" aria-labelledby="insights-title" hidden>
+            <div class="card-topline">
+              <p class="eyebrow">Insights</p>
+              <button class="text-button" id="insights-back-button" type="button">
+                Back to record
+              </button>
+            </div>
+
+            <h1 id="insights-title">Mood &amp; journal insights</h1>
+            <p class="intro">
+              A descriptive view of your Mood over time, frequent Tags, and writing rhythm.
+            </p>
+
+            <p class="insights-status" id="insights-status" role="status" aria-live="polite" hidden></p>
+
+            <div class="insights-body" id="insights-body">
+              <div class="insights-stats" aria-label="Journal totals and Streak">
+                <div class="insight-stat-card">
+                  <p class="eyebrow">Streak</p>
+                  <p class="insight-stat-value" id="insights-streak-value">0 days</p>
+                  <p class="insight-stat-note" id="insights-streak-note">Consecutive Journal Days</p>
+                </div>
+                <div class="insight-stat-card">
+                  <p class="eyebrow">Entries</p>
+                  <p class="insight-stat-value" id="insights-total-entries">0</p>
+                  <p class="insight-stat-note">Saved in your local journal</p>
+                </div>
+                <div class="insight-stat-card">
+                  <p class="eyebrow">Words recorded</p>
+                  <p class="insight-stat-value" id="insights-total-words">0</p>
+                  <p class="insight-stat-note">Across all Transcripts</p>
+                </div>
+              </div>
+
+              <div class="insights-empty-panel" id="insights-empty" hidden>
+                <p>
+                  No saved Entries yet. Once you save an Entry, your Mood over time and frequent Tags will appear here.
+                </p>
+              </div>
+
+              <section class="insights-section" id="insights-mood-section" aria-labelledby="insights-mood-heading" hidden>
+                <div class="section-heading">
+                  <div>
+                    <p class="eyebrow">Mood over time</p>
+                    <h2 id="insights-mood-heading">Valence scale</h2>
+                  </div>
+                  <div class="valence-legend" aria-label="Valence scale legend">
+                    <span class="valence-legend-item" data-valence="1">
+                      <span class="mood-dot" aria-hidden="true"></span>+1 Positive
+                    </span>
+                    <span class="valence-legend-item" data-valence="0">
+                      <span class="mood-dot" aria-hidden="true"></span>0 Neutral
+                    </span>
+                    <span class="valence-legend-item" data-valence="-1">
+                      <span class="mood-dot" aria-hidden="true"></span>&minus;1 Negative
+                    </span>
+                  </div>
+                </div>
+                <div class="mood-chart-frame" id="insights-mood-chart"></div>
+                <p class="helper-text insights-chart-note">
+                  Valence orders Moods on a fixed scale (&minus;1 / 0 / +1) &mdash; it is not a score of your day. Select any point to open its Entry.
+                </p>
+              </section>
+
+              <section class="insights-section" id="insights-tags-section" aria-labelledby="insights-tags-heading" hidden>
+                <div class="section-heading">
+                  <div>
+                    <p class="eyebrow">Tags</p>
+                    <h2 id="insights-tags-heading">Frequent Tags</h2>
+                  </div>
+                </div>
+                <ol class="frequent-tags-list" id="insights-tags-list"></ol>
+              </section>
+            </div>
           </section>
         </div>
       </div>

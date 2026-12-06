@@ -1133,3 +1133,188 @@ def test_browser_searches_entries_and_filters_by_tag(monkeypatch, tmp_path):
 
     with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
         asyncio.run(_run_assertions(ws_url, server.url))
+
+
+def test_browser_insights_dashboard_empty_and_populated(monkeypatch, tmp_path):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chromium-based browser found for CDP browser test.")
+
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: True)
+
+    # Fix local time to morning of June 15 so June 13 + June 14 (with a 01:30
+    # late-night Entry on June 15 bucketing to June 14) yields a 2-day Streak
+    # while June 15 is still unwritten.
+    fixed_now = datetime(2026, 6, 15, 9, 0).astimezone()
+    monkeypatch.setattr(main, "_current_time", lambda: fixed_now)
+
+    # 1. Empty journal
+    empty_app = main.create_app(
+        Settings(journals_dir=str(journals_dir), day_boundary_hour=4)
+    )
+
+    async def _run_empty(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 900)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for(
+                "document.querySelector('#entries-status')?.textContent === 'No saved entries yet.'"
+            )
+
+            await page.evaluate("document.querySelector('#insights-button').click()")
+            await page.wait_for(
+                "document.querySelector('#insights-view').hidden === false "
+                "&& document.querySelector('#insights-empty').hidden === false"
+            )
+
+            empty_state = await page.evaluate(
+                """(() => ({
+                    recordHidden: document.querySelector('#record-view').hidden,
+                    insightsPressed: document.querySelector('#insights-button').getAttribute('aria-pressed'),
+                    streak: document.querySelector('#insights-streak-value').textContent,
+                    entries: document.querySelector('#insights-total-entries').textContent,
+                    words: document.querySelector('#insights-total-words').textContent,
+                    emptyHidden: document.querySelector('#insights-empty').hidden,
+                    moodSectionHidden: document.querySelector('#insights-mood-section').hidden,
+                    tagsSectionHidden: document.querySelector('#insights-tags-section').hidden,
+                }))()"""
+            )
+            assert empty_state == {
+                "recordHidden": True,
+                "insightsPressed": "true",
+                "streak": "0 days",
+                "entries": "0",
+                "words": "0",
+                "emptyHidden": False,
+                "moodSectionHidden": True,
+                "tagsSectionHidden": True,
+            }
+
+    with _LiveServer(empty_app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run_empty(ws_url, server.url))
+
+    # 2. Populated journal with Mood/Valence, frequent Tags, and Streak boundary
+    entry_day1 = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 6, 13, 21, 0).astimezone(),
+        title="Anxious Sprint Close",
+        mood="anxious",
+        tags=["work", "focus", "sleep"],
+        summary="Felt tense wrapping up the sprint.",
+        raw_transcript="One two three.",  # 3 words
+    )
+    entry_day2_evening = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 6, 14, 21, 0).astimezone(),
+        title="Reflective Walk",
+        mood="reflective",
+        tags=["work", "rest", "walk"],
+        summary="A slow walk cleared my head.",
+        raw_transcript="Four five six seven.",  # 4 words
+    )
+    entry_day2_late = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 6, 15, 1, 30).astimezone(),
+        title="Grateful Late Night",
+        mood="grateful",
+        tags=["work", "rest", "family"],
+        summary="Winding down after midnight, thankful for good company.",
+        raw_transcript="Eight nine ten eleven twelve.",  # 5 words
+    )
+
+    populated_app = main.create_app(
+        Settings(journals_dir=str(journals_dir), day_boundary_hour=4)
+    )
+
+    async def _run_populated(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 900)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for("document.querySelectorAll('.entry-list-item').length === 3")
+
+            await page.evaluate("document.querySelector('#insights-button').click()")
+            await page.wait_for(
+                "document.querySelector('#insights-view').hidden === false "
+                "&& document.querySelectorAll('.mood-chart-point').length === 3"
+            )
+
+            populated = await page.evaluate(
+                """(() => ({
+                    streak: document.querySelector('#insights-streak-value').textContent,
+                    entries: document.querySelector('#insights-total-entries').textContent,
+                    words: document.querySelector('#insights-total-words').textContent,
+                    emptyHidden: document.querySelector('#insights-empty').hidden,
+                    moodSectionHidden: document.querySelector('#insights-mood-section').hidden,
+                    tagsSectionHidden: document.querySelector('#insights-tags-section').hidden,
+                    points: Array.from(document.querySelectorAll('.mood-chart-point')).map((pt) => ({
+                        entryId: pt.dataset.entryId,
+                        mood: pt.dataset.mood,
+                        valence: pt.dataset.valence,
+                        journalDay: pt.dataset.journalDay,
+                        cx: Number(pt.getAttribute('cx')),
+                        cy: Number(pt.getAttribute('cy')),
+                    })),
+                    tags: Array.from(document.querySelectorAll('.frequent-tag-button')).map((btn) => ({
+                        tag: btn.dataset.tag,
+                        count: Number(btn.dataset.count),
+                    })),
+                }))()"""
+            )
+            assert populated["streak"] == "2 days"
+            assert populated["entries"] == "3"
+            assert populated["words"] == "12"
+            assert populated["emptyHidden"] is True
+            assert populated["moodSectionHidden"] is False
+            assert populated["tagsSectionHidden"] is False
+
+            # Points are chronological, with late-night entry bucketed to 2026-06-14,
+            # and Y positions ordered positive (+1) above neutral (0) above negative (-1).
+            assert [
+                (p["entryId"], p["mood"], p["valence"], p["journalDay"])
+                for p in populated["points"]
+            ] == [
+                (entry_day1["id"], "anxious", "-1", "2026-06-13"),
+                (entry_day2_evening["id"], "reflective", "0", "2026-06-14"),
+                (entry_day2_late["id"], "grateful", "1", "2026-06-14"),
+            ]
+            assert populated["points"][2]["cy"] < populated["points"][1]["cy"] < populated["points"][0]["cy"]
+            # Time-scaled X-axis: 24h gap (day 1 -> day 2) is wider than 4.5h gap (evening -> late night).
+            assert (
+                populated["points"][1]["cx"] - populated["points"][0]["cx"]
+                > populated["points"][2]["cx"] - populated["points"][1]["cx"]
+            )
+
+            assert populated["tags"][:2] == [
+                {"tag": "work", "count": 3},
+                {"tag": "rest", "count": 2},
+            ]
+
+            # Clicking a frequent Tag filters the sidebar by that Tag
+            await page.evaluate(
+                """document.querySelector('.frequent-tag-button[data-tag="rest"]').click()"""
+            )
+            await page.wait_for("document.querySelectorAll('.entry-list-item').length === 2")
+
+            # Clicking a point on the Mood chart opens that Entry in the detail view
+            await page.evaluate(
+                f"""document.querySelector('.mood-chart-point[data-entry-id="{entry_day2_late["id"]}"]').dispatchEvent(new MouseEvent('click', {{ bubbles: true }}))"""
+            )
+            await page.wait_for(
+                "document.querySelector('#entry-detail-view').hidden === false "
+                "&& document.querySelector('#detail-title').textContent === 'Grateful Late Night'"
+            )
+            assert await page.evaluate("document.querySelector('#insights-view').hidden") is True
+
+            # Returning to Insights and clicking Back to record restores record view
+            await page.evaluate("document.querySelector('#insights-button').click()")
+            await page.wait_for("document.querySelector('#insights-view').hidden === false")
+            await page.evaluate("document.querySelector('#insights-back-button').click()")
+            await page.wait_for(
+                "document.querySelector('#record-view').hidden === false "
+                "&& document.querySelector('#insights-view').hidden === true"
+            )
+
+    with _LiveServer(populated_app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run_populated(ws_url, server.url))

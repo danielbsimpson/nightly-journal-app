@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
 from backend.journal import journal_day_for, load_all_entries
-from backend.models import Entry, EntryMetadata, Mood
+from backend.models import Entry, EntryMetadata, Insights, Mood, MoodPoint, TagCount
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,7 @@ class _IndexedEntry:
     mood: Mood
     tags: tuple[str, ...]
     audio_duration_seconds: float
+    word_count: int
 
     @classmethod
     def from_entry(cls, entry: Entry) -> _IndexedEntry:
@@ -39,6 +40,7 @@ class _IndexedEntry:
             mood=entry.mood,
             tags=tuple(entry.tags),
             audio_duration_seconds=entry.audio_duration_seconds,
+            word_count=len(entry.raw_transcript.split()),
         )
 
     def matches_query(self, terms: tuple[str, ...]) -> bool:
@@ -121,3 +123,72 @@ class EntryIndex:
         """Return the Author's preferred Tag vocabulary for LLM prompting."""
 
         return self.list_tags()
+
+    def insights(
+        self,
+        day_boundary_hour: int = 4,
+        *,
+        now: datetime | None = None,
+    ) -> Insights:
+        """Compute Mood over time, frequent Tags, totals, and Streak."""
+
+        reference_time = now or datetime.now(timezone.utc)  # noqa: UP017
+        current_day = journal_day_for(reference_time, day_boundary_hour)
+
+        chronological = sorted(
+            self._entries.values(),
+            key=lambda item: (item.created_at, str(item.id)),
+        )
+
+        mood_over_time: list[MoodPoint] = []
+        journal_days: set[date] = set()
+        tag_counts: Counter[str] = Counter()
+        total_words = 0
+
+        for item in chronological:
+            entry_day = journal_day_for(item.created_at, day_boundary_hour)
+            journal_days.add(entry_day)
+            tag_counts.update(item.tags)
+            total_words += item.word_count
+            mood_over_time.append(
+                MoodPoint(
+                    entry_id=item.id,
+                    journal_day=entry_day,
+                    created_at=item.created_at,
+                    title=item.title,
+                    mood=item.mood,
+                )
+            )
+
+        frequent_tags = [
+            TagCount(tag=tag, count=count)
+            for tag, count in sorted(tag_counts.items(), key=lambda pair: (-pair[1], pair[0]))
+        ]
+
+        return Insights(
+            total_entries=len(chronological),
+            total_words=total_words,
+            current_streak=_compute_streak(journal_days, current_day),
+            current_journal_day=current_day,
+            mood_over_time=mood_over_time,
+            frequent_tags=frequent_tags,
+        )
+
+
+def _compute_streak(journal_days: set[date], current_journal_day: date) -> int:
+    """Count consecutive Journal Days with Entries, preserving an active Streak
+    while the current Journal Day has not yet ended unwritten.
+    """
+
+    if current_journal_day in journal_days:
+        cursor = current_journal_day
+    elif (current_journal_day - timedelta(days=1)) in journal_days:
+        cursor = current_journal_day - timedelta(days=1)
+    else:
+        return 0
+
+    streak = 0
+    while cursor in journal_days:
+        streak += 1
+        cursor -= timedelta(days=1)
+    return streak

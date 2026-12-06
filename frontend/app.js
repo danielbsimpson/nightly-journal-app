@@ -42,8 +42,22 @@
   const filterActionsRow = document.querySelector("#filter-actions-row");
   const clearFiltersButton = document.querySelector("#clear-filters-button");
   const newEntryButton = document.querySelector("#new-entry-button");
+  const insightsButton = document.querySelector("#insights-button");
   const recordView = document.querySelector("#record-view");
   const entryDetailView = document.querySelector("#entry-detail-view");
+  const insightsView = document.querySelector("#insights-view");
+  const insightsBackButton = document.querySelector("#insights-back-button");
+  const insightsStatus = document.querySelector("#insights-status");
+  const insightsBody = document.querySelector("#insights-body");
+  const insightsStreakValue = document.querySelector("#insights-streak-value");
+  const insightsStreakNote = document.querySelector("#insights-streak-note");
+  const insightsTotalEntries = document.querySelector("#insights-total-entries");
+  const insightsTotalWords = document.querySelector("#insights-total-words");
+  const insightsEmpty = document.querySelector("#insights-empty");
+  const insightsMoodSection = document.querySelector("#insights-mood-section");
+  const insightsMoodChart = document.querySelector("#insights-mood-chart");
+  const insightsTagsSection = document.querySelector("#insights-tags-section");
+  const insightsTagsList = document.querySelector("#insights-tags-list");
   const backToRecordButton = document.querySelector("#back-to-record-button");
   const detailMessage = document.querySelector("#detail-message");
   const detailBody = document.querySelector("#detail-body");
@@ -111,6 +125,7 @@
   let selectedEntryId = null;
   let currentDetailEntry = null;
   let detailRequestToken = 0;
+  let insightsRequestToken = 0;
   let isEditingEntry = false;
   let savingEditInProgress = false;
   let reprocessingInProgress = false;
@@ -148,18 +163,18 @@
     element.hidden = !message;
   }
 
-  function formatJournalDay(isoDate) {
+  function formatJournalDay(isoDate, options = {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }) {
     const parts = String(isoDate).split("-").map(Number);
     if (parts.length !== 3 || parts.some(Number.isNaN)) {
       return String(isoDate);
     }
     const [year, month, day] = parts;
-    return new Intl.DateTimeFormat(undefined, {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    }).format(new Date(year, month - 1, day));
+    return new Intl.DateTimeFormat(undefined, options).format(new Date(year, month - 1, day));
   }
 
   function formatEntryTime(isoTimestamp) {
@@ -737,17 +752,289 @@
     }
   }
 
-  function showRecordView() {
+  function resetDetailViewState() {
     detailRequestToken += 1;
     selectedEntryId = null;
     currentDetailEntry = null;
     clearReprocessedDraft();
     exitEditMode();
     resetDeleteConfirmation();
+  }
+
+  function showRecordView() {
+    resetDetailViewState();
     entryDetailView.hidden = true;
+    insightsView.hidden = true;
+    insightsButton.setAttribute("aria-pressed", "false");
     recordView.hidden = false;
     updateSidebarSelection();
     resizeWaveform();
+  }
+
+  function formatValenceLabel(valence) {
+    if (valence > 0) {
+      return "+1";
+    }
+    if (valence < 0) {
+      return "−1";
+    }
+    return "0";
+  }
+
+  function renderMoodChart(points) {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const width = 640;
+    const height = 216;
+    const plotLeft = 48;
+    const plotRight = 616;
+    const yByValence = { 1: 32, 0: 100, "-1": 168 };
+
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("class", "mood-chart-svg");
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("role", "img");
+    svg.setAttribute(
+      "aria-label",
+      `Mood over time across ${points.length} ${points.length === 1 ? "Entry" : "Entries"} on the fixed Valence scale`,
+    );
+
+    for (const [valence, label] of [[1, "+1"], [0, "0"], [-1, "−1"]]) {
+      const y = yByValence[String(valence)];
+      const line = document.createElementNS(svgNs, "line");
+      line.setAttribute("class", valence === 0 ? "mood-chart-gridline mood-chart-gridline--zero" : "mood-chart-gridline");
+      line.setAttribute("x1", String(plotLeft));
+      line.setAttribute("x2", String(plotRight));
+      line.setAttribute("y1", String(y));
+      line.setAttribute("y2", String(y));
+      svg.appendChild(line);
+
+      const text = document.createElementNS(svgNs, "text");
+      text.setAttribute("class", "mood-chart-axis-label");
+      text.setAttribute("x", String(plotLeft - 12));
+      text.setAttribute("y", String(y + 4));
+      text.setAttribute("text-anchor", "end");
+      text.textContent = label;
+      svg.appendChild(text);
+    }
+
+    const timestamps = points.map((point) => Date.parse(point.created_at));
+    const hasValidTimestamps = timestamps.every(Number.isFinite);
+    const minTs = hasValidTimestamps ? Math.min(...timestamps) : 0;
+    const maxTs = hasValidTimestamps ? Math.max(...timestamps) : 0;
+    const timeSpan = maxTs - minTs;
+
+    const coordinates = points.map((point, index) => {
+      let x;
+      if (points.length === 1) {
+        x = (plotLeft + plotRight) / 2;
+      } else if (hasValidTimestamps && timeSpan > 0) {
+        x = plotLeft + ((timestamps[index] - minTs) / timeSpan) * (plotRight - plotLeft);
+      } else {
+        x = plotLeft + (index / (points.length - 1)) * (plotRight - plotLeft);
+      }
+      const y = yByValence[String(point.valence)] ?? yByValence["0"];
+      return { x, y, point };
+    });
+
+    if (coordinates.length > 1) {
+      const polyline = document.createElementNS(svgNs, "polyline");
+      polyline.setAttribute("class", "mood-chart-line");
+      polyline.setAttribute(
+        "points",
+        coordinates.map(({ x, y }) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" "),
+      );
+      svg.appendChild(polyline);
+    }
+
+    const labelIndices = [];
+    if (coordinates.length === 1) {
+      labelIndices.push(0);
+    } else if (coordinates.length > 1) {
+      labelIndices.push(0);
+      const middleIndex = Math.floor((coordinates.length - 1) / 2);
+      if (
+        middleIndex > 0
+        && middleIndex < coordinates.length - 1
+        && coordinates[middleIndex].x - coordinates[0].x >= 72
+        && coordinates[coordinates.length - 1].x - coordinates[middleIndex].x >= 72
+      ) {
+        labelIndices.push(middleIndex);
+      }
+      labelIndices.push(coordinates.length - 1);
+    }
+
+    for (const index of labelIndices) {
+      const { x, point } = coordinates[index];
+      const text = document.createElementNS(svgNs, "text");
+      text.setAttribute("class", "mood-chart-axis-label");
+      text.setAttribute("x", x.toFixed(1));
+      text.setAttribute("y", String(height - 10));
+      text.setAttribute(
+        "text-anchor",
+        index === 0 && coordinates.length > 1
+          ? "start"
+          : index === coordinates.length - 1 && coordinates.length > 1
+            ? "end"
+            : "middle",
+      );
+      text.textContent = formatJournalDay(point.journal_day, {
+        month: "short",
+        day: "numeric",
+      });
+      svg.appendChild(text);
+    }
+
+    for (const { x, y, point } of coordinates) {
+      const circle = document.createElementNS(svgNs, "circle");
+      circle.setAttribute("class", "mood-chart-point");
+      circle.setAttribute("cx", x.toFixed(1));
+      circle.setAttribute("cy", y.toFixed(1));
+      circle.setAttribute("r", "6");
+      circle.setAttribute("tabindex", "0");
+      circle.setAttribute("role", "button");
+      circle.dataset.entryId = point.entry_id;
+      circle.dataset.mood = point.mood;
+      circle.dataset.valence = String(point.valence);
+      circle.dataset.journalDay = point.journal_day;
+
+      const pointLabel = `${point.title} · ${point.mood} (${formatValenceLabel(point.valence)}) · ${point.journal_day}`;
+      circle.setAttribute("aria-label", pointLabel);
+
+      const tooltip = document.createElementNS(svgNs, "title");
+      tooltip.textContent = pointLabel;
+      circle.appendChild(tooltip);
+
+      circle.addEventListener("click", () => {
+        openEntry(point.entry_id);
+      });
+      circle.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openEntry(point.entry_id);
+        }
+      });
+
+      svg.appendChild(circle);
+    }
+
+    insightsMoodChart.replaceChildren(svg);
+  }
+
+  function renderFrequentTags(tags) {
+    const maxCount = Math.max(1, ...tags.map((item) => item.count));
+    const fragment = document.createDocumentFragment();
+
+    for (const item of tags) {
+      const listItem = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "frequent-tag-button";
+      button.dataset.tag = item.tag;
+      button.dataset.count = String(item.count);
+
+      const name = document.createElement("span");
+      name.className = "frequent-tag-name";
+      name.textContent = item.tag;
+
+      const track = document.createElement("span");
+      track.className = "frequent-tag-bar-track";
+      track.setAttribute("aria-hidden", "true");
+
+      const fill = document.createElement("span");
+      fill.className = "frequent-tag-bar-fill";
+      fill.style.width = `${Math.max(8, Math.round((item.count / maxCount) * 100))}%`;
+      track.appendChild(fill);
+
+      const count = document.createElement("span");
+      count.className = "frequent-tag-count";
+      count.textContent = item.count === 1 ? "1 entry" : `${item.count} entries`;
+
+      button.append(name, track, count);
+      button.addEventListener("click", () => {
+        activeTagFilter = item.tag;
+        renderTagFilters();
+        loadEntries({ refreshTags: false });
+      });
+
+      listItem.appendChild(button);
+      fragment.appendChild(listItem);
+    }
+
+    insightsTagsList.replaceChildren(fragment);
+  }
+
+  function renderInsights(data) {
+    const streak = Number.isFinite(data.current_streak) ? data.current_streak : 0;
+    const totalEntries = Number.isFinite(data.total_entries) ? data.total_entries : 0;
+    const totalWords = Number.isFinite(data.total_words) ? data.total_words : 0;
+    const points = Array.isArray(data.mood_over_time) ? data.mood_over_time : [];
+    const frequentTags = Array.isArray(data.frequent_tags) ? data.frequent_tags : [];
+
+    insightsStreakValue.textContent = streak === 1 ? "1 day" : `${streak} days`;
+    insightsStreakNote.textContent = data.current_journal_day
+      ? `Consecutive Journal Days · through ${formatJournalDay(data.current_journal_day)}`
+      : "Consecutive Journal Days";
+    insightsTotalEntries.textContent = totalEntries.toLocaleString();
+    insightsTotalWords.textContent = totalWords.toLocaleString();
+
+    if (totalEntries === 0) {
+      insightsEmpty.hidden = false;
+      insightsMoodSection.hidden = true;
+      insightsTagsSection.hidden = true;
+      insightsMoodChart.replaceChildren();
+      insightsTagsList.replaceChildren();
+      return;
+    }
+
+    insightsEmpty.hidden = true;
+    insightsMoodSection.hidden = points.length === 0;
+    if (points.length > 0) {
+      renderMoodChart(points);
+    } else {
+      insightsMoodChart.replaceChildren();
+    }
+
+    insightsTagsSection.hidden = frequentTags.length === 0;
+    if (frequentTags.length > 0) {
+      renderFrequentTags(frequentTags);
+    } else {
+      insightsTagsList.replaceChildren();
+    }
+  }
+
+  async function loadInsights() {
+    const requestToken = ++insightsRequestToken;
+    setStatusMessage(insightsStatus, "Loading insights…");
+
+    try {
+      const response = await fetch("/insights", { headers: { Accept: "application/json" } });
+      if (!response.ok) {
+        throw new Error(`Could not load insights (HTTP ${response.status}).`);
+      }
+      const data = await response.json();
+      if (requestToken !== insightsRequestToken) {
+        return;
+      }
+      renderInsights(data);
+      insightsBody.hidden = false;
+      setStatusMessage(insightsStatus, "");
+    } catch (error) {
+      if (requestToken !== insightsRequestToken) {
+        return;
+      }
+      insightsBody.hidden = true;
+      setStatusMessage(insightsStatus, error.message || "Could not load insights.", true);
+    }
+  }
+
+  function showInsightsView() {
+    resetDetailViewState();
+    recordView.hidden = true;
+    entryDetailView.hidden = true;
+    insightsView.hidden = false;
+    insightsButton.setAttribute("aria-pressed", "true");
+    updateSidebarSelection();
+    loadInsights();
   }
 
   async function openEntry(entryId) {
@@ -759,6 +1046,8 @@
     resetDeleteConfirmation();
     updateSidebarSelection();
     recordView.hidden = true;
+    insightsView.hidden = true;
+    insightsButton.setAttribute("aria-pressed", "false");
     entryDetailView.hidden = false;
     detailBody.hidden = true;
     setStatusMessage(detailMessage, "Loading entry…");
@@ -1511,6 +1800,8 @@
   saveEntryButton.addEventListener("click", saveDraft);
   discardDraftButton.addEventListener("click", discardDraft);
   newEntryButton.addEventListener("click", showRecordView);
+  insightsButton.addEventListener("click", showInsightsView);
+  insightsBackButton.addEventListener("click", showRecordView);
   backToRecordButton.addEventListener("click", showRecordView);
   entriesSearchInput.addEventListener("input", () => {
     searchQuery = entriesSearchInput.value;
