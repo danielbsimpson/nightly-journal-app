@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
-from datetime import date, datetime, timedelta
+import tempfile
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
 from pydantic import ValidationError
 
-from backend.models import Entry
+from backend.models import Entry, EntryUpdate
 
 logger = logging.getLogger(__name__)
 
@@ -124,3 +126,41 @@ def delete_entry(entry_id: UUID, journals_dir: Path) -> Path | None:
     destination = _unique_trash_destination(journals_dir / ".trash", source_path.name)
     shutil.move(str(source_path), str(destination))
     return destination
+
+
+def _write_entry_atomically(path: Path, entry: Entry) -> None:
+    descriptor, tmp_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.stem}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as file:
+            file.write(entry.model_dump_json(indent=2))
+            file.write("\n")
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def update_entry(
+    entry_id: UUID,
+    updates: EntryUpdate,
+    journals_dir: Path,
+) -> Entry | None:
+    """Apply editable field updates to an Entry in place without renaming its file."""
+
+    found = _locate_entry(entry_id, journals_dir)
+    if found is None:
+        return None
+
+    path, existing = found
+    changes = {field: getattr(updates, field) for field in updates.model_fields_set}
+    if existing.edited_at is None:
+        changes["edited_at"] = datetime.now(timezone.utc)  # noqa: UP017
+
+    updated = Entry.model_validate({**existing.model_dump(), **changes})
+    _write_entry_atomically(path, updated)
+    return updated

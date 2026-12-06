@@ -14,6 +14,7 @@ import os
 from datetime import datetime, timezone
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import llm, main, stt
@@ -674,3 +675,198 @@ def test_delete_entry_does_not_overwrite_existing_file_in_trash(
     assert len(trashed_files) == 2
     moved = next(p for p in trashed_files if p != prior_trash)
     assert json.loads(moved.read_text(encoding="utf-8"))["id"] == entry["id"]
+
+
+# ─── PATCH /entries/{id} ────────────────────────────────────────────────
+
+def test_patch_entry_updates_editable_fields_file_and_index_without_renaming(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        created = client.post("/entries", json=ENTRY_PAYLOAD).json()
+        original_files = list(journals_dir.glob("*.json"))
+        assert len(original_files) == 1
+        original_path = original_files[0]
+
+        patch_body = {
+            "title": "Corrected Evening Reflection",
+            "summary": "A revised summary with clearer phrasing.",
+            "mood": "grateful",
+            "tags": ["Gratitude", "Rest", "Evening"],
+            "action_items": ["Take a walk tomorrow", "Write a thank-you note"],
+        }
+        response = client.patch(f"/entries/{created['id']}", json=patch_body)
+
+        assert response.status_code == 200
+        updated = response.json()
+        assert updated["id"] == created["id"]
+        assert updated["created_at"] == created["created_at"]
+        assert updated["raw_transcript"] == ENTRY_PAYLOAD["raw_transcript"]
+        assert updated["audio_duration_seconds"] == ENTRY_PAYLOAD["audio_duration_seconds"]
+        assert updated["title"] == "Corrected Evening Reflection"
+        assert updated["summary"] == "A revised summary with clearer phrasing."
+        assert updated["mood"] == "grateful"
+        assert updated["valence"] == 1
+        assert updated["tags"] == ["gratitude", "rest", "evening"]
+        assert updated["action_items"] == [
+            "Take a walk tomorrow",
+            "Write a thank-you note",
+        ]
+        assert updated["edited_at"] is not None
+        assert updated["journal_day"]
+
+        # File is updated in place without renaming even though Title changed (ADR 0001)
+        current_files = list(journals_dir.glob("*.json"))
+        assert current_files == [original_path]
+        saved_on_disk = json.loads(original_path.read_text(encoding="utf-8"))
+        assert saved_on_disk["title"] == "Corrected Evening Reflection"
+        assert saved_on_disk["summary"] == "A revised summary with clearer phrasing."
+        assert saved_on_disk["mood"] == "grateful"
+        assert saved_on_disk["tags"] == ["gratitude", "rest", "evening"]
+        assert saved_on_disk["action_items"] == [
+            "Take a walk tomorrow",
+            "Write a thank-you note",
+        ]
+        assert saved_on_disk["raw_transcript"] == ENTRY_PAYLOAD["raw_transcript"]
+        assert saved_on_disk["edited_at"] == updated["edited_at"]
+
+        # Derived in-memory index and GET detail reflect the edit
+        listed = client.get("/entries").json()
+        assert len(listed) == 1
+        assert listed[0]["title"] == "Corrected Evening Reflection"
+        assert listed[0]["mood"] == "grateful"
+        assert listed[0]["valence"] == 1
+        assert listed[0]["tags"] == ["gratitude", "rest", "evening"]
+        assert listed[0]["edited_at"] == updated["edited_at"]
+
+        detail = client.get(f"/entries/{created['id']}").json()
+        assert detail == updated
+
+
+def test_patch_entry_preserves_first_edit_timestamp_on_subsequent_edits(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        created = client.post("/entries", json=ENTRY_PAYLOAD).json()
+        assert created["edited_at"] is None
+
+        first_edit = client.patch(
+            f"/entries/{created['id']}",
+            json={"title": "First Correction"},
+        )
+        assert first_edit.status_code == 200
+        first_edited_at = first_edit.json()["edited_at"]
+        assert first_edited_at is not None
+
+        second_edit = client.patch(
+            f"/entries/{created['id']}",
+            json={"summary": "Second correction to summary.", "action_items": []},
+        )
+        assert second_edit.status_code == 200
+        second_body = second_edit.json()
+        assert second_body["title"] == "First Correction"
+        assert second_body["summary"] == "Second correction to summary."
+        assert second_body["action_items"] == []
+        assert second_body["edited_at"] == first_edited_at
+
+
+@pytest.mark.parametrize(
+    "forbidden_payload",
+    [
+        {"raw_transcript": "Rewritten transcript"},
+        {"id": str(uuid4())},
+        {"created_at": "2020-01-01T00:00:00Z"},
+        {"audio_duration_seconds": 999.0},
+        {"edited_at": "2020-01-01T00:00:00Z"},
+        {"title": "Valid Title", "raw_transcript": "Sneaky transcript edit"},
+    ],
+)
+def test_patch_entry_rejects_immutable_fields_without_modifying_entry(
+    monkeypatch, tmp_path, forbidden_payload
+):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        created = client.post("/entries", json=ENTRY_PAYLOAD).json()
+        entry_file = next(journals_dir.glob("*.json"))
+        before_text = entry_file.read_text(encoding="utf-8")
+
+        response = client.patch(f"/entries/{created['id']}", json=forbidden_payload)
+
+        assert response.status_code == 422
+        assert entry_file.read_text(encoding="utf-8") == before_text
+        detail = client.get(f"/entries/{created['id']}").json()
+        assert detail["title"] == ENTRY_PAYLOAD["title"]
+        assert detail["raw_transcript"] == ENTRY_PAYLOAD["raw_transcript"]
+        assert detail["edited_at"] is None
+
+
+@pytest.mark.parametrize(
+    "invalid_payload",
+    [
+        {},
+        {"title": "   "},
+        {"summary": ""},
+        {"mood": "ecstatic"},
+        {"tags": ["too", "few"]},
+        {"tags": ["one", "two", "three", "four", "five", "six"]},
+        {"tags": ["work", "   ", "focus"]},
+        {"title": None},
+    ],
+)
+def test_patch_entry_rejects_invalid_editable_values(
+    monkeypatch, tmp_path, invalid_payload
+):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        created = client.post("/entries", json=ENTRY_PAYLOAD).json()
+        response = client.patch(f"/entries/{created['id']}", json=invalid_payload)
+
+    assert response.status_code == 422
+
+
+def test_patch_entry_returns_404_for_unknown_id(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        response = client.patch(
+            f"/entries/{uuid4()}",
+            json={"title": "Missing Entry"},
+        )
+
+    assert response.status_code == 404

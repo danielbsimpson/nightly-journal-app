@@ -527,3 +527,190 @@ def test_browser_confirms_and_recoverably_deletes_entry_and_handles_errors(
 
     with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
         asyncio.run(_run_assertions(ws_url, server.url))
+
+
+def test_browser_edits_entry_details_safely_and_persists_without_renaming(
+    monkeypatch, tmp_path
+):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chrome/Edge browser executable found for browser-level test.")
+
+    journals_dir = tmp_path / "journal"
+    entry = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 17, 22, 0).astimezone(),
+        title="Original Title",
+        mood="reflective",
+        tags=["work", "focus", "evening"],
+        summary="Original summary of the evening.",
+        raw_transcript="Exact spoken words that must never change.",
+        action_items=["Draft the follow-up note"],
+    )
+    entry_files = list(journals_dir.glob(f"*_{entry['id'][:8]}.json"))
+    assert len(entry_files) == 1
+    original_path = entry_files[0]
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: False)
+    app = main.create_app(
+        Settings(journals_dir=str(journals_dir), day_boundary_hour=4)
+    )
+
+    async def _run_assertions(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 800)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 1"
+            )
+
+            # Open Entry detail
+            await page.evaluate(
+                f"document.querySelector(\".entry-list-item[data-entry-id='{entry['id']}']\").click()"
+            )
+            await page.wait_for(
+                "!document.querySelector('#detail-body').hidden "
+                "&& document.querySelector('#detail-title').textContent === 'Original Title'"
+            )
+            assert await page.evaluate(
+                "document.querySelector('#detail-edited').hidden"
+            ) is True
+
+            # Open Edit mode, modify, then Cancel -> Entry remains unchanged
+            await page.evaluate(
+                "document.querySelector('#edit-entry-button').click()"
+            )
+            assert await page.evaluate(
+                "!document.querySelector('#entry-edit-form').hidden "
+                "&& document.querySelector('#detail-read-view').hidden"
+            ) is True
+            await page.evaluate(
+                "document.querySelector('#edit-title').value = 'Aborted Title'"
+            )
+            await page.evaluate(
+                "document.querySelector('#cancel-edit-button').click()"
+            )
+            assert await page.evaluate(
+                "document.querySelector('#entry-edit-form').hidden "
+                "&& document.querySelector('#detail-title').textContent === 'Original Title'"
+            ) is True
+
+            # Open Edit mode and submit invalid tag count -> shows validation error
+            await page.evaluate(
+                "document.querySelector('#edit-entry-button').click()"
+            )
+            await page.evaluate(
+                "document.querySelector('#edit-tags').value = 'only-one'"
+            )
+            await page.evaluate(
+                "document.querySelector('#save-edit-button').click()"
+            )
+            await page.wait_for(
+                "document.querySelector('#detail-message').dataset.error === 'true'"
+            )
+            assert await page.evaluate(
+                "!document.querySelector('#entry-edit-form').hidden"
+            ) is True
+
+            # Fill valid edits for Title, Summary, Mood, Tags, and Action Items and save
+            await page.evaluate(
+                """(() => {
+                    document.querySelector('#edit-title').value = 'Refined Evening Reflection';
+                    document.querySelector('#edit-mood').value = 'grateful';
+                    document.querySelector('#edit-summary').value = 'A calmer, corrected summary of the evening.';
+                    document.querySelector('#edit-tags').value = 'Gratitude, Rest, Clarity';
+                    document.querySelector('#edit-action-items').value = 'Protect morning focus\\nCall Alex';
+                    document.querySelector('#save-edit-button').click();
+                })()"""
+            )
+            await page.wait_for(
+                "document.querySelector('#entry-edit-form').hidden "
+                "&& document.querySelector('#detail-title').textContent === 'Refined Evening Reflection'"
+            )
+
+            after_first = await page.evaluate(
+                """(() => ({
+                    title: document.querySelector('#detail-title').textContent,
+                    summary: document.querySelector('#detail-summary').textContent,
+                    mood: document.querySelector('#detail-mood').textContent.trim(),
+                    tags: Array.from(document.querySelectorAll('#detail-tags li')).map(li => li.textContent),
+                    actionItems: Array.from(document.querySelectorAll('#detail-action-items li')).map(li => li.textContent),
+                    transcript: document.querySelector('#detail-transcript').textContent,
+                    editedHidden: document.querySelector('#detail-edited').hidden,
+                    editedText: document.querySelector('#detail-edited').textContent,
+                    message: document.querySelector('#detail-message').textContent,
+                    sidebarTitle: document.querySelector('.entry-item-title')?.textContent,
+                    sidebarMood: document.querySelector('.entry-list-item .mood-pill')?.textContent?.trim(),
+                    sidebarTags: Array.from(document.querySelectorAll('.entry-item-tags li')).map(li => li.textContent),
+                }))()"""
+            )
+            assert after_first["title"] == "Refined Evening Reflection"
+            assert after_first["summary"] == "A calmer, corrected summary of the evening."
+            assert after_first["mood"] == "grateful"
+            assert after_first["tags"] == ["gratitude", "rest", "clarity"]
+            assert after_first["actionItems"] == ["Protect morning focus", "Call Alex"]
+            assert after_first["transcript"] == "Exact spoken words that must never change."
+            assert after_first["editedHidden"] is False
+            assert "edited" in after_first["editedText"].lower()
+            assert "saved" in after_first["message"].lower()
+            assert after_first["sidebarTitle"] == "Refined Evening Reflection"
+            assert after_first["sidebarMood"] == "grateful"
+            assert after_first["sidebarTags"] == ["gratitude", "rest", "clarity"]
+
+            # File on disk was updated in place without renaming and has edited_at
+            assert list(journals_dir.glob("*.json")) == [original_path]
+            disk_after_first = json.loads(original_path.read_text(encoding="utf-8"))
+            first_edited_at = disk_after_first["edited_at"]
+            assert first_edited_at is not None
+            assert disk_after_first["title"] == "Refined Evening Reflection"
+            assert disk_after_first["raw_transcript"] == "Exact spoken words that must never change."
+
+            # Perform a second edit and verify first-edit timestamp is preserved
+            await page.evaluate(
+                "document.querySelector('#edit-entry-button').click()"
+            )
+            await page.evaluate(
+                """(() => {
+                    document.querySelector('#edit-summary').value = 'Second corrected summary.';
+                    document.querySelector('#edit-action-items').value = '';
+                    document.querySelector('#save-edit-button').click();
+                })()"""
+            )
+            await page.wait_for(
+                "document.querySelector('#entry-edit-form').hidden "
+                "&& document.querySelector('#detail-summary').textContent === 'Second corrected summary.'"
+            )
+            assert await page.evaluate(
+                "document.querySelector('#detail-actions').hidden"
+            ) is True
+
+            disk_after_second = json.loads(original_path.read_text(encoding="utf-8"))
+            assert disk_after_second["edited_at"] == first_edited_at
+            assert disk_after_second["action_items"] == []
+
+            # Server-rejected edit path: remove Entry file on disk, then submit edit -> shows 404 error
+            await page.evaluate(
+                "document.querySelector('#edit-entry-button').click()"
+            )
+            original_path.unlink()
+            await page.evaluate(
+                """(() => {
+                    document.querySelector('#edit-title').value = 'Edit After Removal';
+                    document.querySelector('#save-edit-button').click();
+                })()"""
+            )
+            await page.wait_for(
+                "document.querySelector('#detail-message').dataset.error === 'true'"
+            )
+            server_error = await page.evaluate(
+                """(() => ({
+                    message: document.querySelector('#detail-message').textContent,
+                    formHidden: document.querySelector('#entry-edit-form').hidden,
+                }))()"""
+            )
+            assert "not be found" in server_error["message"].lower()
+            assert server_error["formHidden"] is False
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run_assertions(ws_url, server.url))

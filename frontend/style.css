@@ -329,10 +329,15 @@ button {
 }
 
 .detail-journal-day,
-.detail-duration {
+.detail-duration,
+.detail-edited {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.detail-edited {
+  color: var(--soft);
 }
 
 .detail-tags {
@@ -393,10 +398,70 @@ button {
 
 .detail-footer-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   margin-top: 26px;
   padding-top: 18px;
   border-top: 1px solid var(--border);
+}
+
+.edit-entry-button {
+  padding-left: 0;
+}
+
+.entry-edit-form {
+  display: grid;
+  gap: 18px;
+  margin-top: 20px;
+}
+
+.edit-field {
+  display: grid;
+  gap: 8px;
+}
+
+.edit-field input,
+.edit-field select,
+.edit-field textarea {
+  display: block;
+  width: 100%;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgb(8 13 18 / 42%);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.edit-field select {
+  cursor: pointer;
+}
+
+.edit-field select option {
+  background: #172029;
+  color: var(--ink);
+}
+
+.edit-field textarea {
+  resize: vertical;
+}
+
+.edit-field input:focus-visible,
+.edit-field select:focus-visible,
+.edit-field textarea:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+.edit-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
 }
 
 .danger-text-button {

@@ -36,6 +36,7 @@ from backend.journal import (
     journal_day_for,
     load_entry,
     save_entry,
+    update_entry,
 )
 from backend.llm import (
     LLMUnavailableError,
@@ -44,7 +45,14 @@ from backend.llm import (
     check_llama_server,
     process_transcript,
 )
-from backend.models import Draft, Entry, EntryCreate, EntryDetail, EntryMetadata
+from backend.models import (
+    Draft,
+    Entry,
+    EntryCreate,
+    EntryDetail,
+    EntryMetadata,
+    EntryUpdate,
+)
 from backend.stt import (
     AudioTooLongError,
     AudioTooShortError,
@@ -218,13 +226,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         entry = load_entry(entry_id, Path(app.state.settings.journals_dir))
         if entry is None:
             raise HTTPException(status_code=404, detail="Entry not found.")
-        return EntryDetail(
-            **entry.model_dump(),
-            journal_day=journal_day_for(
-                entry.created_at,
-                app.state.settings.day_boundary_hour,
-            ),
-        )
+        return _entry_detail(entry, app.state.settings.day_boundary_hour)
 
     @app.post("/entries", response_model=Entry, status_code=201)
     def create_entry(request: EntryCreate) -> Entry:
@@ -239,6 +241,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from error
         app.state.entry_index.add(saved)
         return saved
+
+    @app.patch("/entries/{entry_id}", response_model=EntryDetail)
+    def edit_entry(entry_id: UUID, request: EntryUpdate) -> EntryDetail:
+        try:
+            updated = update_entry(
+                entry_id,
+                request,
+                Path(app.state.settings.journals_dir),
+            )
+        except OSError as error:
+            logger.exception("Could not update Entry %s.", entry_id)
+            raise HTTPException(
+                status_code=500,
+                detail="The Entry could not be updated in the journal.",
+            ) from error
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Entry not found.")
+        app.state.entry_index.add(updated)
+        return _entry_detail(updated, app.state.settings.day_boundary_hour)
 
     @app.delete("/entries/{entry_id}")
     def remove_entry(entry_id: UUID) -> dict[str, str]:
@@ -259,6 +280,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")
 
     return app
+
+
+def _entry_detail(entry: Entry, day_boundary_hour: int) -> EntryDetail:
+    return EntryDetail(
+        **entry.model_dump(),
+        journal_day=journal_day_for(entry.created_at, day_boundary_hour),
+    )
 
 
 def _discard(audio_path: str) -> None:

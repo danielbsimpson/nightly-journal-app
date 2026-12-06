@@ -43,16 +43,27 @@
   const backToRecordButton = document.querySelector("#back-to-record-button");
   const detailMessage = document.querySelector("#detail-message");
   const detailBody = document.querySelector("#detail-body");
+  const detailReadView = document.querySelector("#detail-read-view");
   const detailTitle = document.querySelector("#detail-title");
   const detailJournalDay = document.querySelector("#detail-journal-day");
   const detailMood = document.querySelector("#detail-mood");
   const detailDuration = document.querySelector("#detail-duration");
+  const detailEdited = document.querySelector("#detail-edited");
   const detailTags = document.querySelector("#detail-tags");
   const detailSummary = document.querySelector("#detail-summary");
   const detailActions = document.querySelector("#detail-actions");
   const detailActionItems = document.querySelector("#detail-action-items");
   const detailTranscriptDisclosure = document.querySelector("#detail-transcript-disclosure");
   const detailTranscript = document.querySelector("#detail-transcript");
+  const entryEditForm = document.querySelector("#entry-edit-form");
+  const editTitleInput = document.querySelector("#edit-title");
+  const editMoodSelect = document.querySelector("#edit-mood");
+  const editSummaryInput = document.querySelector("#edit-summary");
+  const editTagsInput = document.querySelector("#edit-tags");
+  const editActionItemsInput = document.querySelector("#edit-action-items");
+  const saveEditButton = document.querySelector("#save-edit-button");
+  const cancelEditButton = document.querySelector("#cancel-edit-button");
+  const editEntryButton = document.querySelector("#edit-entry-button");
   const deleteEntryButton = document.querySelector("#delete-entry-button");
   const deleteConfirmPanel = document.querySelector("#delete-confirm-panel");
   const confirmDeleteButton = document.querySelector("#confirm-delete-button");
@@ -79,7 +90,10 @@
   let audioDurationSeconds = null;
   let entries = [];
   let selectedEntryId = null;
+  let currentDetailEntry = null;
   let detailRequestToken = 0;
+  let isEditingEntry = false;
+  let savingEditInProgress = false;
   let deletingInProgress = false;
 
   // Hard ceiling matching the backend's 600-second limit. The browser stops
@@ -243,21 +257,219 @@
     entriesList.replaceChildren(fragment);
   }
 
-  function updateDeleteControls() {
-    const disabled = deletingInProgress || !selectedEntryId;
-    deleteEntryButton.disabled = disabled;
-    confirmDeleteButton.disabled = disabled;
+  function updateDetailControls() {
+    const deleteDisabled = deletingInProgress || savingEditInProgress || !selectedEntryId;
+    deleteEntryButton.disabled = deleteDisabled;
+    confirmDeleteButton.disabled = deleteDisabled;
     cancelDeleteButton.disabled = deletingInProgress;
+    editEntryButton.disabled = isEditingEntry || savingEditInProgress || deletingInProgress || !selectedEntryId;
+    saveEditButton.disabled = savingEditInProgress || deletingInProgress || !selectedEntryId;
+    cancelEditButton.disabled = savingEditInProgress;
+    editTitleInput.disabled = savingEditInProgress;
+    editMoodSelect.disabled = savingEditInProgress;
+    editSummaryInput.disabled = savingEditInProgress;
+    editTagsInput.disabled = savingEditInProgress;
+    editActionItemsInput.disabled = savingEditInProgress;
   }
 
   function resetDeleteConfirmation() {
     deleteConfirmPanel.hidden = true;
-    updateDeleteControls();
+    updateDetailControls();
+  }
+
+  function exitEditMode({ clearMessage = false } = {}) {
+    isEditingEntry = false;
+    entryEditForm.hidden = true;
+    detailReadView.hidden = false;
+    if (clearMessage) {
+      setStatusMessage(detailMessage, "");
+    }
+    updateDetailControls();
+  }
+
+  function formatEditedTimestamp(isoTimestamp) {
+    const parsed = new Date(isoTimestamp);
+    if (Number.isNaN(parsed.getTime())) {
+      return "";
+    }
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(parsed);
+  }
+
+  function renderDetailEntry(entry) {
+    detailTitle.textContent = entry.title;
+    const timeLabel = formatEntryTime(entry.created_at);
+    detailJournalDay.textContent = timeLabel
+      ? `${formatJournalDay(entry.journal_day)} · ${timeLabel}`
+      : formatJournalDay(entry.journal_day);
+    populateMoodPill(detailMood, entry.mood, entry.valence);
+    detailDuration.textContent = Number.isFinite(entry.audio_duration_seconds)
+      ? formatMeasuredDuration(entry.audio_duration_seconds)
+      : "";
+    if (entry.edited_at) {
+      const formattedEdit = formatEditedTimestamp(entry.edited_at);
+      detailEdited.textContent = formattedEdit ? `Edited · ${formattedEdit}` : "Edited";
+      detailEdited.hidden = false;
+    } else {
+      detailEdited.textContent = "";
+      detailEdited.hidden = true;
+    }
+    detailTags.replaceChildren(...entry.tags.map((tag) => {
+      const item = document.createElement("li");
+      item.textContent = tag;
+      return item;
+    }));
+    detailSummary.textContent = entry.summary;
+
+    const actionItems = Array.isArray(entry.action_items) ? entry.action_items : [];
+    detailActionItems.replaceChildren(...actionItems.map((actionItem) => {
+      const item = document.createElement("li");
+      item.textContent = actionItem;
+      return item;
+    }));
+    detailActions.hidden = actionItems.length === 0;
+    detailTranscript.textContent = entry.raw_transcript;
+  }
+
+  function enterEditMode() {
+    if (!currentDetailEntry || isEditingEntry || savingEditInProgress || deletingInProgress) {
+      return;
+    }
+    resetDeleteConfirmation();
+    editTitleInput.value = currentDetailEntry.title;
+    editMoodSelect.value = currentDetailEntry.mood;
+    editSummaryInput.value = currentDetailEntry.summary;
+    editTagsInput.value = currentDetailEntry.tags.join(", ");
+    editActionItemsInput.value = (currentDetailEntry.action_items || []).join("\n");
+    isEditingEntry = true;
+    detailReadView.hidden = true;
+    entryEditForm.hidden = false;
+    setStatusMessage(detailMessage, "");
+    updateDetailControls();
+    editTitleInput.focus();
+  }
+
+  async function saveEntryEdit(event) {
+    event.preventDefault();
+    if (!selectedEntryId || !currentDetailEntry || savingEditInProgress || deletingInProgress) {
+      return;
+    }
+
+    const title = editTitleInput.value.trim();
+    const summary = editSummaryInput.value.trim();
+    const mood = editMoodSelect.value;
+    const tags = editTagsInput.value
+      .split(",")
+      .map((tag) => tag.trim().toLowerCase())
+      .filter(Boolean);
+    const actionItems = editActionItemsInput.value
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+    if (!title) {
+      setStatusMessage(detailMessage, "Title must not be blank.", true);
+      editTitleInput.focus();
+      return;
+    }
+    if (!summary) {
+      setStatusMessage(detailMessage, "Summary must not be blank.", true);
+      editSummaryInput.focus();
+      return;
+    }
+    if (tags.length < 3 || tags.length > 5) {
+      setStatusMessage(detailMessage, "Please enter between 3 and 5 tags, separated by commas.", true);
+      editTagsInput.focus();
+      return;
+    }
+
+    const entryId = selectedEntryId;
+    const requestToken = detailRequestToken;
+    savingEditInProgress = true;
+    updateDetailControls();
+    setStatusMessage(detailMessage, "Saving changes…");
+
+    try {
+      const response = await fetch(`/entries/${encodeURIComponent(entryId)}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          title,
+          summary,
+          mood,
+          tags,
+          action_items: actionItems,
+        }),
+      });
+      let result = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
+
+      if (!response.ok) {
+        let detail = `Could not save changes (HTTP ${response.status}).`;
+        if (response.status === 404) {
+          detail = "This Entry could not be found.";
+        } else if (typeof result?.detail === "string") {
+          detail = result.detail;
+        } else if (Array.isArray(result?.detail) && result.detail[0]?.msg) {
+          detail = result.detail[0].msg;
+        }
+        throw new Error(detail);
+      }
+
+      entries = entries.map((item) => (
+        item.id === entryId
+          ? {
+            ...item,
+            title: result.title,
+            mood: result.mood,
+            valence: result.valence,
+            tags: result.tags,
+            edited_at: result.edited_at,
+            journal_day: result.journal_day,
+          }
+          : item
+      ));
+      renderEntriesList();
+
+      if (requestToken === detailRequestToken) {
+        currentDetailEntry = result;
+        renderDetailEntry(result);
+        exitEditMode();
+        setStatusMessage(detailMessage, "Changes saved.");
+      }
+
+      await loadEntries();
+    } catch (error) {
+      if (requestToken === detailRequestToken) {
+        setStatusMessage(
+          detailMessage,
+          error.message || "Could not save changes. Please try again.",
+          true,
+        );
+      }
+    } finally {
+      savingEditInProgress = false;
+      updateDetailControls();
+    }
   }
 
   function showRecordView() {
     detailRequestToken += 1;
     selectedEntryId = null;
+    currentDetailEntry = null;
+    exitEditMode();
     resetDeleteConfirmation();
     entryDetailView.hidden = true;
     recordView.hidden = false;
@@ -268,6 +480,8 @@
   async function openEntry(entryId) {
     const requestToken = ++detailRequestToken;
     selectedEntryId = entryId;
+    currentDetailEntry = null;
+    exitEditMode();
     resetDeleteConfirmation();
     updateSidebarSelection();
     recordView.hidden = true;
@@ -291,36 +505,13 @@
         return;
       }
 
-      detailTitle.textContent = entry.title;
-      const timeLabel = formatEntryTime(entry.created_at);
-      detailJournalDay.textContent = timeLabel
-        ? `${formatJournalDay(entry.journal_day)} · ${timeLabel}`
-        : formatJournalDay(entry.journal_day);
-      populateMoodPill(detailMood, entry.mood, entry.valence);
-      detailDuration.textContent = Number.isFinite(entry.audio_duration_seconds)
-        ? formatMeasuredDuration(entry.audio_duration_seconds)
-        : "";
-      detailTags.replaceChildren(...entry.tags.map((tag) => {
-        const item = document.createElement("li");
-        item.textContent = tag;
-        return item;
-      }));
-      detailSummary.textContent = entry.summary;
-
-      const actionItems = Array.isArray(entry.action_items) ? entry.action_items : [];
-      detailActionItems.replaceChildren(...actionItems.map((actionItem) => {
-        const item = document.createElement("li");
-        item.textContent = actionItem;
-        return item;
-      }));
-      detailActions.hidden = actionItems.length === 0;
-
+      currentDetailEntry = entry;
+      renderDetailEntry(entry);
       detailTranscriptDisclosure.open = false;
-      detailTranscript.textContent = entry.raw_transcript;
 
       setStatusMessage(detailMessage, "");
       detailBody.hidden = false;
-      updateDeleteControls();
+      updateDetailControls();
     } catch (error) {
       if (requestToken !== detailRequestToken) {
         return;
@@ -330,12 +521,15 @@
   }
 
   function requestDeleteConfirmation() {
-    if (!selectedEntryId || deletingInProgress) {
+    if (!selectedEntryId || deletingInProgress || savingEditInProgress) {
       return;
+    }
+    if (isEditingEntry) {
+      exitEditMode();
     }
     setStatusMessage(detailMessage, "");
     deleteConfirmPanel.hidden = false;
-    updateDeleteControls();
+    updateDetailControls();
     confirmDeleteButton.focus();
   }
 
@@ -347,7 +541,7 @@
     const entryId = selectedEntryId;
     const requestToken = detailRequestToken;
     deletingInProgress = true;
-    updateDeleteControls();
+    updateDetailControls();
     setStatusMessage(detailMessage, "Moving Entry to journal trash…");
 
     try {
@@ -376,6 +570,8 @@
 
       if (requestToken === detailRequestToken) {
         selectedEntryId = null;
+        currentDetailEntry = null;
+        exitEditMode();
         deleteConfirmPanel.hidden = true;
         detailBody.hidden = true;
         updateSidebarSelection();
@@ -396,7 +592,7 @@
       }
     } finally {
       deletingInProgress = false;
-      updateDeleteControls();
+      updateDetailControls();
     }
   }
 
@@ -1038,6 +1234,13 @@
   discardDraftButton.addEventListener("click", discardDraft);
   newEntryButton.addEventListener("click", showRecordView);
   backToRecordButton.addEventListener("click", showRecordView);
+  editEntryButton.addEventListener("click", enterEditMode);
+  entryEditForm.addEventListener("submit", saveEntryEdit);
+  cancelEditButton.addEventListener("click", () => {
+    if (!savingEditInProgress) {
+      exitEditMode({ clearMessage: true });
+    }
+  });
   deleteEntryButton.addEventListener("click", requestDeleteConfirmation);
   confirmDeleteButton.addEventListener("click", confirmDeleteEntry);
   cancelDeleteButton.addEventListener("click", () => {

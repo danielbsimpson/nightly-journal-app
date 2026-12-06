@@ -175,23 +175,73 @@
             <p class="entry-detail-status" id="detail-message" role="status" aria-live="polite"></p>
 
             <article class="entry-detail-body" id="detail-body">
-              <h1 id="detail-title"></h1>
-              <div class="entry-detail-meta">
-                <p class="detail-journal-day" id="detail-journal-day"></p>
-                <span class="mood-pill" id="detail-mood"></span>
-                <p class="detail-duration" id="detail-duration"></p>
-              </div>
-              <ul class="draft-tags detail-tags" id="detail-tags" aria-label="Entry tags"></ul>
+              <div id="detail-read-view">
+                <h1 id="detail-title"></h1>
+                <div class="entry-detail-meta">
+                  <p class="detail-journal-day" id="detail-journal-day"></p>
+                  <span class="mood-pill" id="detail-mood"></span>
+                  <p class="detail-duration" id="detail-duration"></p>
+                  <p class="detail-edited" id="detail-edited" hidden></p>
+                </div>
+                <ul class="draft-tags detail-tags" id="detail-tags" aria-label="Entry tags"></ul>
 
-              <div class="detail-section">
-                <p class="eyebrow">Summary</p>
-                <p class="detail-summary" id="detail-summary"></p>
+                <div class="detail-section">
+                  <p class="eyebrow">Summary</p>
+                  <p class="detail-summary" id="detail-summary"></p>
+                </div>
+
+                <div class="detail-section detail-actions" id="detail-actions" hidden>
+                  <p class="eyebrow">Action items</p>
+                  <ul id="detail-action-items"></ul>
+                </div>
               </div>
 
-              <div class="detail-section detail-actions" id="detail-actions" hidden>
-                <p class="eyebrow">Action items</p>
-                <ul id="detail-action-items"></ul>
-              </div>
+              <form class="entry-edit-form" id="entry-edit-form" aria-label="Edit Entry details" hidden novalidate>
+                <div class="edit-field">
+                  <label class="eyebrow" for="edit-title">Title</label>
+                  <input id="edit-title" name="title" type="text" required>
+                </div>
+
+                <div class="edit-field">
+                  <label class="eyebrow" for="edit-mood">Mood</label>
+                  <select id="edit-mood" name="mood">
+                    <option value="grateful">grateful</option>
+                    <option value="excited">excited</option>
+                    <option value="hopeful">hopeful</option>
+                    <option value="reflective">reflective</option>
+                    <option value="neutral">neutral</option>
+                    <option value="anxious">anxious</option>
+                    <option value="frustrated">frustrated</option>
+                    <option value="sad">sad</option>
+                  </select>
+                </div>
+
+                <div class="edit-field">
+                  <label class="eyebrow" for="edit-summary">Summary</label>
+                  <textarea id="edit-summary" name="summary" rows="5" required></textarea>
+                </div>
+
+                <div class="edit-field">
+                  <label class="eyebrow" for="edit-tags">Tags</label>
+                  <input id="edit-tags" name="tags" type="text" required>
+                  <p class="helper-text">3 to 5 tags, separated by commas.</p>
+                </div>
+
+                <div class="edit-field">
+                  <label class="eyebrow" for="edit-action-items">Action items</label>
+                  <textarea id="edit-action-items" name="action_items" rows="3"></textarea>
+                  <p class="helper-text">One action item per line. Leave blank if none.</p>
+                </div>
+
+                <div class="edit-form-actions">
+                  <button class="primary-button" id="save-edit-button" type="submit">
+                    Save changes
+                  </button>
+                  <button class="text-button" id="cancel-edit-button" type="button">
+                    Cancel
+                  </button>
+                </div>
+              </form>
 
               <details class="transcript-disclosure" id="detail-transcript-disclosure">
                 <summary>Original Transcript</summary>
@@ -199,6 +249,9 @@
               </details>
 
               <div class="detail-footer-actions">
+                <button class="text-button edit-entry-button" id="edit-entry-button" type="button">
+                  Edit entry
+                </button>
                 <button class="danger-text-button" id="delete-entry-button" type="button">
                   Delete entry
                 </button>

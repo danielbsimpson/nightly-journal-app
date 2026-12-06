@@ -15,7 +15,14 @@ from datetime import date, datetime, timezone
 from enum import Enum
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 
 class Mood(str, Enum):
@@ -94,6 +101,64 @@ class Entry(EntryCreate):
         default_factory=lambda: datetime.now(timezone.utc)  # noqa: UP017
     )
     edited_at: datetime | None = None
+
+
+class EntryUpdate(BaseModel):
+    """Editable model-derived fields accepted by ``PATCH /entries/{id}``.
+
+    Immutable record fields (``raw_transcript``, ``id``, ``created_at``,
+    ``audio_duration_seconds``) and server-managed ``edited_at`` are forbidden.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1)
+    summary: str | None = Field(default=None, min_length=1)
+    mood: Mood | None = None
+    tags: list[str] | None = Field(default=None, min_length=3, max_length=5)
+    action_items: list[str] | None = None
+
+    @field_validator("title", "summary")
+    @classmethod
+    def _must_not_be_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def _normalize_tags(cls, tags: list[str] | None) -> list[str] | None:
+        if tags is None:
+            return None
+        cleaned: list[str] = []
+        for tag in tags:
+            stripped = tag.strip().lower()
+            if not stripped:
+                raise ValueError("tags must not be blank")
+            cleaned.append(stripped)
+        return cleaned
+
+    @field_validator("action_items")
+    @classmethod
+    def _validate_action_items(cls, items: list[str] | None) -> list[str] | None:
+        if items is None:
+            return None
+        cleaned: list[str] = []
+        for item in items:
+            stripped = item.strip()
+            if not stripped:
+                raise ValueError("action items must not be blank")
+            cleaned.append(stripped)
+        return cleaned
+
+    @model_validator(mode="after")
+    def _require_non_empty_non_null_patch(self) -> EntryUpdate:
+        if not self.model_fields_set:
+            raise ValueError("at least one editable field must be provided")
+        for field_name in self.model_fields_set:
+            if getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} must not be null")
+        return self
 
 
 class EntryMetadata(BaseModel):
