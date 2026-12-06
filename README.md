@@ -22,7 +22,7 @@ No cloud. No subscriptions. Everything runs on your own machine — see [Privacy
    - Any **action items** you mentioned
 4. **Review & save** — you read the draft and either save it as a JSON file in your local `journals/` folder, or discard it
 5. **Revisit** — browse past entries and correct anything the model got wrong
-6. **Insights** — visualize mood trends, streaks, and frequent topics over time *(planned)*
+6. **Insights** — visualize mood trends, streaks, and frequent topics over time
 
 The draft in step 4 lives in your browser and is never written to disk until you save it. The transcript, once saved, is never altered — see [What you can edit](#what-you-can-edit).
 
@@ -36,9 +36,9 @@ The draft in step 4 lives in your browser and is never written to disk until you
 - 💾 **Plain JSON storage** — no database, entries are readable files you own
 - 🗑 **Recoverable deletes** — removed entries move to `journals/.trash/`, never straight to oblivion
 - 🔒 **Runs entirely on localhost** — nothing is sent anywhere
-- 📊 **Insights dashboard** — mood over time, tag cloud, and entry streaks *(planned)*
-- 🔍 **Search and tag filtering** *(planned)*
-- 📤 **Export to Markdown, JSON, or ZIP** — download portable backups of all saved entries or a single entry
+- 📊 **Insights dashboard** — mood over time, frequent tags, and entry streaks
+- 🔍 **Search and tag filtering** — find entries by keyword across titles and summaries or filter by tag
+- 📤 **Export to Markdown, JSON, ZIP, PDF, or plain text** — download portable backups of all saved entries or export a single entry
 
 ---
 
@@ -70,10 +70,12 @@ nightly-journal-app/
 │   └── app.js              # Recording, API calls, UI logic
 ├── backend/
 │   ├── main.py             # FastAPI app + route definitions
+│   ├── config.py           # Runtime settings and payload limits
+│   ├── errors.py           # Consistent Author-safe error handling & size middleware
 │   ├── stt.py              # faster-whisper transcription
 │   ├── llm.py              # llama.cpp client (summarize, tag, mood)
 │   ├── journal.py          # Entry JSON persistence
-│   ├── export.py           # Portable JSON, Markdown, and ZIP export
+│   ├── export.py           # Portable JSON, Markdown, ZIP, text, and PDF export
 │   ├── index.py            # In-memory entry index, built at startup
 │   └── models.py           # Pydantic schemas
 ├── journals/               # Your entries live here (gitignored)
@@ -236,15 +238,19 @@ The mood vocabulary is deliberately **not** configurable — see [Mood vocabular
 | `/transcribe` | POST | Upload the `audio` multipart field → returns transcript + server-measured `audio_duration_seconds` |
 | `/process` | POST | Send transcript → returns a **draft** entry (nothing is saved) |
 | `/entries` | POST | Save a reviewed draft as an entry |
-| `/entries` | GET | List all entries (metadata only) |
+| `/entries` | GET | List entries (metadata only), with optional `q` keyword search and `tag` filter |
+| `/tags` | GET | List unique tags across saved entries, ordered by frequency |
 | `/entries/{id}` | GET | Get full entry by ID |
 | `/entries/{id}` | PATCH | Correct any model-derived field — never the transcript |
+| `/entries/{id}/reprocess` | POST | Re-run llama.cpp on a saved entry's stored transcript → returns a new unsaved **draft** |
 | `/entries/{id}` | DELETE | Move an entry to `journals/.trash/` |
 | `/insights` | GET | Aggregated mood, tag, and streak data |
 | `/export` | GET | Download all saved entries as `format=json` (default), `format=markdown`, or `format=zip` (individual `.md` files) |
-| `/entries/{id}/export` | GET | Download a single saved entry as `format=markdown` (default) or `format=json` |
+| `/entries/{id}/export` | GET | Download a single saved entry as `format=markdown` (default), `format=json`, `format=text`, or `format=pdf` |
 
-`/process` is a pure function: it reads a transcript and returns a draft without touching disk. The draft lives in the browser until you `POST /entries`. The request body may also carry an optional `existing_tags` array — the author's current tag vocabulary, passed into the prompt as preferred terms; once entry storage lands (Phase 5) the backend index supplies this itself. Responses are returned complete rather than streamed. Each request has a 120-second total deadline, including the optional single repair attempt. Failures use `{ "error": { "code": "...", "message": "...", "retryable": true } }`: llama-server unavailable returns `503 LLM_UNAVAILABLE`, invalid output after repair returns `502 PROCESSING_FAILED`, and the deadline returns `504 PROCESSING_TIMEOUT`. The frontend keeps the transcript available for an explicit retry; no partial Draft or raw provider error is returned.
+`/process` is a pure function: it reads a transcript and returns a draft without touching disk. The draft lives in the browser until you `POST /entries`. The request body may also carry an optional `existing_tags` array — the author's current tag vocabulary, passed into the prompt as preferred terms. Responses are returned complete rather than streamed. Each request has a 120-second total deadline, including the optional single repair attempt.
+
+Every error response across the API uses a consistent, Author-safe envelope `{ "error": { "code": "...", "message": "...", "retryable": true|false } }` (plus `"fields"` on `422 VALIDATION_ERROR` responses) without exposing raw tracebacks or internal provider details. For `/process` and `/entries/{id}/reprocess`, llama-server unavailable returns `503 LLM_UNAVAILABLE`, invalid output after repair returns `502 PROCESSING_FAILED`, and exceeding the deadline returns `504 PROCESSING_TIMEOUT`; oversized payloads return `413 PAYLOAD_TOO_LARGE`. The frontend keeps the transcript available for an explicit retry; no partial Draft or raw provider error is returned.
 
 ### Example: process a transcript
 
@@ -328,6 +334,8 @@ All exports are generated strictly from saved Entries in `journals/` — unsaved
 
 - **Markdown (`GET /export?format=markdown`, `GET /entries/{id}/export?format=markdown`):** Downloads `voice-journal-export.md` (all saved Entries separated by horizontal rules) or `<journal_day>_<slug>_<id-prefix>.md` (single Entry with YAML frontmatter) with `text/markdown; charset=utf-8`. Each Entry includes its Title, metadata line (`Journal Day`, `Mood`, `Valence`, `Tags`), Summary, optional Action Items, and verbatim Transcript.
 - **ZIP (`GET /export?format=zip`):** Downloads `voice-journal-export.zip` (`application/zip`) containing one `<journal_day>_<slug>_<id-prefix>.md` file (with YAML frontmatter) per saved Entry.
+- **Plain text (`GET /entries/{id}/export?format=text`):** Downloads `<journal_day>_<slug>_<id-prefix>.txt` (`text/plain; charset=utf-8`) for easy import into note tools such as Obsidian or Notion.
+- **PDF (`GET /entries/{id}/export?format=pdf`):** Downloads `<journal_day>_<slug>_<id-prefix>.pdf` (`application/pdf`) as a formatted, multi-page document generated locally with no external dependencies.
 
 ---
 
@@ -410,7 +418,7 @@ The backend already requests JSON-constrained output and retries once with a rep
 Browsers require HTTPS or `localhost` for microphone access. Accessing via an IP address (e.g. `192.168.x.x`) will be blocked. Use `localhost:8000` directly.
 
 **"Recording too short"**
-The planned backend requires at least 2 seconds and allows at most 10 minutes of audio, measuring duration itself during transcription. Phase 3 adds those limits and will stop browser capture at 10:00 without auto-submitting; the backend's measurement remains authoritative. Very short clips can produce empty transcripts and will be rejected before reaching the model.
+The backend requires at least 2 seconds and allows at most 10 minutes of audio, measuring duration itself during transcription. The browser stops capture at 10:00 without auto-submitting; the backend's measurement remains authoritative. Very short clips can produce empty transcripts and will be rejected before reaching the model.
 
 **I deleted an entry by accident**
 It's in `journals/.trash/`. Move the file back into `journals/` and restart the backend to rebuild the index.
@@ -431,16 +439,16 @@ See [TODO.md](./TODO.md) for the full phased build checklist, and [GLOSSARY.md](
 
 - [x] Project scaffolding, documentation, and domain model
 - [x] MediaRecorder audio capture + Whisper transcription
-- [ ] llama.cpp structured processing pipeline
-- [ ] JSON entry storage and CRUD API
-- [ ] Minimal journal UI — sidebar list and entry detail
+- [x] llama.cpp structured processing pipeline
+- [x] JSON entry storage and CRUD API
+- [x] Minimal journal UI — sidebar list and entry detail
 
 **After the MVP:**
 
-- [ ] Search, tag filtering, and inline editing
-- [ ] Mood & insights dashboard
-- [ ] Export to Markdown / ZIP
-- [ ] Re-process an entry from its stored transcript
+- [x] Search, tag filtering, and inline editing
+- [x] Mood & insights dashboard
+- [x] Export to Markdown / ZIP (plus JSON, single-entry PDF, and plain text)
+- [x] Re-process an entry from its stored transcript
 - [ ] Semantic search with local embeddings
 - [ ] Encryption at rest
 - [ ] Installable desktop app packaging

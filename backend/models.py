@@ -24,6 +24,47 @@ from pydantic import (
     model_validator,
 )
 
+from backend.config import MAX_RECORDING_SECONDS
+
+MAX_TITLE_CHARS = 300
+MAX_SUMMARY_CHARS = 20_000
+MAX_TRANSCRIPT_CHARS = 100_000
+MAX_TAG_CHARS = 64
+MAX_ACTION_ITEMS = 50
+MAX_ACTION_ITEM_CHARS = 500
+MAX_EXISTING_TAGS = 200
+MAX_QUERY_CHARS = 200
+
+
+def normalize_tags(tags: list[str]) -> list[str]:
+    """Strip, lowercase, and validate a list of Tags."""
+
+    cleaned: list[str] = []
+    for tag in tags:
+        stripped = tag.strip().lower()
+        if not stripped:
+            raise ValueError("tags must not be blank")
+        if len(stripped) > MAX_TAG_CHARS:
+            raise ValueError(f"each tag must be at most {MAX_TAG_CHARS} characters")
+        cleaned.append(stripped)
+    return cleaned
+
+
+def validate_action_items(items: list[str]) -> list[str]:
+    """Strip and validate a list of Action Items."""
+
+    cleaned: list[str] = []
+    for item in items:
+        stripped = item.strip()
+        if not stripped:
+            raise ValueError("action items must not be blank")
+        if len(stripped) > MAX_ACTION_ITEM_CHARS:
+            raise ValueError(
+                f"each action item must be at most {MAX_ACTION_ITEM_CHARS} characters"
+            )
+        cleaned.append(stripped)
+    return cleaned
+
 
 class Mood(str, Enum):
     """The emotional tone of an Entry, from a fixed, closed set."""
@@ -59,11 +100,11 @@ _VALENCE: dict[Mood, int] = {
 class Draft(BaseModel):
     """A processed Entry awaiting the Author's review — never written to disk."""
 
-    title: str = Field(min_length=1)
-    summary: str = Field(min_length=1)
+    title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
+    summary: str = Field(min_length=1, max_length=MAX_SUMMARY_CHARS)
     mood: Mood
     tags: list[str] = Field(min_length=3, max_length=5)
-    action_items: list[str] = Field(default_factory=list)
+    action_items: list[str] = Field(default_factory=list, max_length=MAX_ACTION_ITEMS)
 
     @field_validator("title", "summary")
     @classmethod
@@ -74,15 +115,26 @@ class Draft(BaseModel):
 
     @field_validator("tags")
     @classmethod
-    def _lowercase_tags(cls, tags: list[str]) -> list[str]:
-        return [tag.lower() for tag in tags]
+    def _normalize_tags(cls, tags: list[str]) -> list[str]:
+        return normalize_tags(tags)
+
+    @field_validator("action_items")
+    @classmethod
+    def _validate_action_items(cls, items: list[str]) -> list[str]:
+        return validate_action_items(items)
 
 
 class EntryCreate(Draft):
     """A reviewed Draft submitted for durable storage."""
 
-    raw_transcript: str = Field(min_length=1)
-    audio_duration_seconds: float = Field(gt=0, allow_inf_nan=False)
+    model_config = ConfigDict(extra="forbid")
+
+    raw_transcript: str = Field(min_length=1, max_length=MAX_TRANSCRIPT_CHARS)
+    audio_duration_seconds: float = Field(
+        gt=0,
+        le=MAX_RECORDING_SECONDS,
+        allow_inf_nan=False,
+    )
 
     @field_validator("raw_transcript")
     @classmethod
@@ -94,6 +146,8 @@ class EntryCreate(Draft):
 
 class Entry(EntryCreate):
     """A saved Entry with server-generated identity and timestamps."""
+
+    model_config = ConfigDict(extra="ignore")
 
     id: UUID = Field(default_factory=uuid4)
     # datetime.UTC is unavailable on the documented Python 3.10 minimum.
@@ -112,11 +166,11 @@ class EntryUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = Field(default=None, min_length=1)
-    summary: str | None = Field(default=None, min_length=1)
+    title: str | None = Field(default=None, min_length=1, max_length=MAX_TITLE_CHARS)
+    summary: str | None = Field(default=None, min_length=1, max_length=MAX_SUMMARY_CHARS)
     mood: Mood | None = None
     tags: list[str] | None = Field(default=None, min_length=3, max_length=5)
-    action_items: list[str] | None = None
+    action_items: list[str] | None = Field(default=None, max_length=MAX_ACTION_ITEMS)
 
     @field_validator("title", "summary")
     @classmethod
@@ -130,26 +184,14 @@ class EntryUpdate(BaseModel):
     def _normalize_tags(cls, tags: list[str] | None) -> list[str] | None:
         if tags is None:
             return None
-        cleaned: list[str] = []
-        for tag in tags:
-            stripped = tag.strip().lower()
-            if not stripped:
-                raise ValueError("tags must not be blank")
-            cleaned.append(stripped)
-        return cleaned
+        return normalize_tags(tags)
 
     @field_validator("action_items")
     @classmethod
     def _validate_action_items(cls, items: list[str] | None) -> list[str] | None:
         if items is None:
             return None
-        cleaned: list[str] = []
-        for item in items:
-            stripped = item.strip()
-            if not stripped:
-                raise ValueError("action items must not be blank")
-            cleaned.append(stripped)
-        return cleaned
+        return validate_action_items(items)
 
     @model_validator(mode="after")
     def _require_non_empty_non_null_patch(self) -> EntryUpdate:

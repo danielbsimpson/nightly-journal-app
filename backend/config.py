@@ -15,6 +15,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # as authoritative and rejects anything longer. This is a hard ceiling, not config.
 MAX_RECORDING_SECONDS: float = 600.0
 
+# Hard ceilings for HTTP request payloads to prevent unbounded buffering.
+MAX_RECORDING_UPLOAD_BYTES: int = 50 * 1024 * 1024
+MAX_JSON_BODY_BYTES: int = 1 * 1024 * 1024
+
 
 class Settings(BaseSettings):
     """Runtime configuration for the backend."""
@@ -46,6 +50,8 @@ class Settings(BaseSettings):
     # ─── Backend ─────────────────────────────────────────────────────────
     backend_host: str = "127.0.0.1"
     backend_port: int = 8000
+    max_recording_upload_bytes: int = Field(default=MAX_RECORDING_UPLOAD_BYTES, ge=1)
+    max_json_body_bytes: int = Field(default=MAX_JSON_BODY_BYTES, ge=1)
 
 
 @lru_cache

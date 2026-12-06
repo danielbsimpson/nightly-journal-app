@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -26,12 +27,17 @@ from typing import Annotated
 from uuid import UUID
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.config import Settings, get_settings
+from backend.errors import (
+    BodySizeLimitMiddleware,
+    error_response,
+    register_error_handlers,
+)
 from backend.export import (
     ExportFormat,
     SingleEntryExportFormat,
@@ -61,6 +67,10 @@ from backend.llm import (
     process_transcript,
 )
 from backend.models import (
+    MAX_EXISTING_TAGS,
+    MAX_QUERY_CHARS,
+    MAX_TAG_CHARS,
+    MAX_TRANSCRIPT_CHARS,
     Draft,
     Entry,
     EntryCreate,
@@ -68,6 +78,7 @@ from backend.models import (
     EntryMetadata,
     EntryUpdate,
     Insights,
+    normalize_tags,
 )
 from backend.stt import (
     AudioTooLongError,
@@ -86,12 +97,29 @@ class ProcessRequest(BaseModel):
 
     ``existing_tags`` is the Author's current tag vocabulary, passed into the
     prompt as preferred terms so the model reuses them instead of inventing
-    near-duplicates. Once entry storage lands (Phase 5) the backend index
-    supplies these; until then the client may send them.
+    near-duplicates.
     """
 
-    transcript: str = Field(min_length=1)
-    existing_tags: list[str] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid")
+
+    transcript: str = Field(min_length=1, max_length=MAX_TRANSCRIPT_CHARS)
+    existing_tags: list[str] = Field(default_factory=list, max_length=MAX_EXISTING_TAGS)
+
+    @field_validator("transcript")
+    @classmethod
+    def _transcript_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("existing_tags")
+    @classmethod
+    def _validate_existing_tags(cls, tags: list[str]) -> list[str]:
+        return normalize_tags(tags)
+
+
+_SAFE_RECORDING_SUFFIX = re.compile(r"\.[a-z0-9]{1,10}")
+_UPLOAD_CHUNK_BYTES = 64 * 1024
 
 
 # Author-safe messages per error code; raw provider errors stay in the server log.
@@ -164,6 +192,12 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title="Voice Journal", lifespan=_lifespan)
+    register_error_handlers(app)
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_json_body_bytes=settings.max_json_body_bytes,
+        max_recording_upload_bytes=settings.max_recording_upload_bytes,
+    )
     app.state.settings = settings
     app.state.transcriber = None
     app.state.transcriber_loader = transcriber_loader
@@ -197,11 +231,14 @@ def create_app(
                 detail="Transcription is unavailable. The model failed to load.",
             )
 
-        content = await audio.read()
+        content = await _read_upload_bounded(
+            audio,
+            max_bytes=app.state.settings.max_recording_upload_bytes,
+        )
         if not content:
             raise HTTPException(status_code=422, detail="The uploaded audio was empty.")
 
-        suffix = Path(audio.filename or "").suffix or ".webm"
+        suffix = _safe_recording_suffix(audio.filename)
         descriptor, audio_path = tempfile.mkstemp(prefix="recording-", suffix=suffix)
         try:
             with os.fdopen(descriptor, "wb") as handle:
@@ -228,9 +265,6 @@ def create_app(
 
     @app.post("/process", response_model=Draft)
     def process(request: ProcessRequest) -> Draft | JSONResponse:
-        if not request.transcript.strip():
-            raise HTTPException(status_code=422, detail="The transcript was empty.")
-
         return _run_processing(
             request.transcript,
             app.state.settings,
@@ -241,8 +275,8 @@ def create_app(
 
     @app.get("/entries", response_model=list[EntryMetadata])
     def list_entries(
-        q: str | None = None,
-        tag: str | None = None,
+        q: Annotated[str | None, Query(max_length=MAX_QUERY_CHARS)] = None,
+        tag: Annotated[str | None, Query(max_length=MAX_TAG_CHARS)] = None,
     ) -> list[EntryMetadata]:
         return app.state.entry_index.list_entries(
             day_boundary_hour=app.state.settings.day_boundary_hour,
@@ -422,9 +456,11 @@ def _run_processing(
     except tuple(_PROCESS_ERRORS) as error:
         status, code, message = _PROCESS_ERRORS[type(error)]
         logger.error("%s failed with %s: %s", endpoint, code, error)
-        return JSONResponse(
-            status_code=status,
-            content={"error": {"code": code, "message": message, "retryable": True}},
+        return error_response(
+            status,
+            code=code,
+            message=message,
+            retryable=True,
         )
 
 
@@ -445,6 +481,32 @@ def _entry_detail(entry: Entry, day_boundary_hour: int) -> EntryDetail:
         **entry.model_dump(),
         journal_day=journal_day_for(entry.created_at, day_boundary_hour),
     )
+
+
+async def _read_upload_bounded(upload: UploadFile, *, max_bytes: int) -> bytes:
+    """Read an uploaded Recording in chunks, rejecting payloads over ``max_bytes``."""
+
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="The uploaded recording exceeds the maximum allowed file size.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _safe_recording_suffix(filename: str | None) -> str:
+    raw_suffix = Path(filename or "").suffix.lower()
+    if _SAFE_RECORDING_SUFFIX.fullmatch(raw_suffix):
+        return raw_suffix
+    return ".webm"
 
 
 def _discard(audio_path: str) -> None:

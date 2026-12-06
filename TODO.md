@@ -21,11 +21,11 @@ Read [GLOSSARY.md](./GLOSSARY.md) first. *Entry*, *Draft*, *Recording*, *Transcr
 - [x] Add `.env.example` with all config variables documented, including `RETAIN_AUDIO`, `DAY_BOUNDARY_HOUR`, and `BACKEND_HOST=127.0.0.1`
 - [x] Add `requirements.txt`
 
-**Open from Phase 1:**
+- [x] Commit the Phase 1 files
 
-- [ ] Confirm the `LICENSE` copyright holder — currently "Daniel Simpson", inferred from the repo URL rather than confirmed
-- [ ] Commit the Phase 1 files — `.gitignore`, `.env.example`, `.python-version`, `LICENSE`, `requirements.txt`, and `journals/` are still untracked
-- `backend/`, `frontend/`, and `scripts/` are intentionally absent until their first real files land in Phase 2–3; git cannot track empty directories, so creating them now would achieve nothing on clone
+**Human-only follow-up:**
+
+- [ ] Confirm the `LICENSE` copyright holder — currently "Daniel Simpson", inferred from the repo URL rather than confirmed *(human-only)*
 
 ```
 nightly-journal-app/
@@ -35,9 +35,12 @@ nightly-journal-app/
 │   └── app.js
 ├── backend/
 │   ├── main.py                 # FastAPI entrypoint
+│   ├── config.py               # Runtime settings and payload limits
+│   ├── errors.py               # Consistent Author-safe error handling & size middleware
 │   ├── stt.py                  # Whisper transcription
 │   ├── llm.py                  # llama.cpp summarize/organize client
 │   ├── journal.py              # Entry creation, storage, retrieval
+│   ├── export.py               # Portable JSON, Markdown, ZIP, text, and PDF export
 │   ├── index.py                # In-memory entry index, built at startup
 │   └── models.py               # Pydantic data models
 ├── journals/                   # Local storage for entries (gitignored)
@@ -46,7 +49,11 @@ nightly-journal-app/
 ├── docs/
 │   └── adr/                    # Architecture decision records
 ├── scripts/
-│   └── setup.sh                # One-shot install script
+│   ├── setup.sh                # One-shot install script (macOS/Linux)
+│   ├── setup.ps1               # One-shot install script (Windows)
+│   ├── dev.ps1                 # Dev launcher (Windows)
+│   └── clean.py                # Cache cleanup helper
+├── Makefile
 ├── .env.example
 ├── requirements.txt
 ├── GLOSSARY.md
@@ -142,9 +149,9 @@ nightly-journal-app/
 - [x] Add `/entries` GET endpoint — return list of all entries (metadata only, served from the index)
 - [x] Add `/entries/{id}` GET endpoint — return full entry by ID
 - [x] Add `/entries/{id}` DELETE endpoint — move the file to `journals/.trash/`, don't unlink
-- [ ] Add `/entries/{id}` PATCH endpoint — allow editing title, summary, mood, tags, action items
-- [ ] Reject PATCH attempts on `raw_transcript`, `id`, `created_at`, `audio_duration_seconds`
-- [ ] Set `edited_at` on first PATCH
+- [x] Add `/entries/{id}` PATCH endpoint — allow editing title, summary, mood, tags, action items
+- [x] Reject PATCH attempts on `raw_transcript`, `id`, `created_at`, `audio_duration_seconds`
+- [x] Set `edited_at` on first PATCH
 - [x] Ensure `journals/` and `journals/.trash/` are created on startup if missing
 
 ---
@@ -154,10 +161,10 @@ nightly-journal-app/
 ### MVP slice
 
 - [x] Build main layout: sidebar (entry list) + main panel (record / view entry)
-- [ ] **Recording panel:**
-  - [ ] Record button with animated state (idle → recording → processing)
-  - [ ] Display the Transcript once Whisper returns it
-  - [ ] Show the Draft once processing completes
+- [x] **Recording panel:**
+  - [x] Record button with animated state (idle → recording → processing)
+  - [x] Display the Transcript once Whisper returns it
+  - [x] Show the Draft once processing completes
   - [x] "Save entry" and "Discard" buttons — Save calls `POST /entries`
   - [x] Warn before navigating away with an unsaved Draft (it lives only in memory)
 - [x] **Entry list (sidebar):**
@@ -171,32 +178,32 @@ nightly-journal-app/
 
 ### Post-MVP
 
-- [ ] Filter by tag
-- [ ] Search by keyword across titles and summaries
-- [ ] Edit mode for title, summary, mood, and tags (never the Transcript)
-- [ ] Re-process button — re-runs the model over the stored Transcript and produces a **new Draft** to confirm, rather than overwriting in place (a hand-edited entry must not be silently destroyed)
+- [x] Filter by tag
+- [x] Search by keyword across titles and summaries
+- [x] Edit mode for title, summary, mood, and tags (never the Transcript)
+- [x] Re-process button — re-runs the model over the stored Transcript and produces a **new Draft** to confirm, rather than overwriting in place (a hand-edited entry must not be silently destroyed)
 
 ---
 
 ## Phase 7 — Mood & Insights Dashboard *(post-MVP)*
 
-- [ ] Add a `/insights` GET endpoint that aggregates entry data
-- [ ] Build a simple dashboard view in the frontend:
-  - [ ] Mood over time chart, plotted on valence (−1 / 0 / +1)
-  - [ ] Most frequent tags (bar chart or tag cloud)
-  - [ ] Streak tracker — consecutive Journal Days with at least one Entry, counting the current day inclusive so the streak doesn't read 0 every morning
-  - [ ] Total entries count and total words recorded
-- [ ] Use a lightweight charting lib (Chart.js or D3) — no build step needed via CDN
+- [x] Add a `/insights` GET endpoint that aggregates entry data
+- [x] Build a simple dashboard view in the frontend:
+  - [x] Mood over time chart, plotted on valence (−1 / 0 / +1)
+  - [x] Most frequent tags (bar chart or tag cloud)
+  - [x] Streak tracker — consecutive Journal Days with at least one Entry, counting the current day inclusive so the streak doesn't read 0 every morning
+  - [x] Total entries count and total words recorded
+- [x] Lightweight charting without a build step (implemented with inline SVG — no external CDN dependency)
 
 ---
 
 ## Phase 8 — Export & Backup *(post-MVP)*
 
-- [ ] Add `/export` GET endpoint that returns all entries as a single JSON file
-- [ ] Add Markdown export: render each entry as a `.md` file
-- [ ] Bundle multiple entries into a `.zip` for download
-- [ ] Optional: export a single entry as a formatted PDF
-- [ ] Optional: plain text export for import into Obsidian or Notion
+- [x] Add `/export` GET endpoint that returns all entries as a single JSON file
+- [x] Add Markdown export: render each entry as a `.md` file
+- [x] Bundle multiple entries into a `.zip` for download
+- [x] Optional: export a single entry as a formatted PDF
+- [x] Optional: plain text export for import into Obsidian or Notion
 
 ---
 
@@ -209,7 +216,7 @@ nightly-journal-app/
 - [x] Write at least one full-pipeline integration test: record audio → transcribe → process → save → retrieve, injecting fake Whisper and llama.cpp dependencies
 - [x] Keep routine API/pipeline tests independent of model downloads and services; add an opt-in live smoke test using a short audio fixture and fixed transcript, asserting non-empty transcription and a schema-valid Draft
 - [x] Add a test that a Journal Day boundary case (00:40 entry) buckets to the previous day
-- [ ] Add basic input validation and error handling throughout the API
+- [x] Add basic input validation and error handling throughout the API
 - [x] Lint with `ruff check backend/`
 
 ---
@@ -245,4 +252,4 @@ Deliberately **not** planned: multi-user support. There is exactly one Author pe
 | Indexing | In-memory, built at startup | Pure derived state — safe to throw away and rebuild |
 | Backend | FastAPI + uvicorn | Lightweight Python API, bound to localhost |
 | Frontend | Vanilla HTML/JS | Keep it simple, no framework needed |
-| Charts | Chart.js | CDN import, no build step |
+| Charts | Inline SVG | Zero external dependencies, no build step |

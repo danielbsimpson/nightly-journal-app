@@ -429,6 +429,19 @@
     elements.panel.hidden = false;
   }
 
+  function formatApiError(result, fallback) {
+    if (typeof result?.error?.message === "string" && result.error.message.trim()) {
+      return result.error.message;
+    }
+    if (typeof result?.detail === "string" && result.detail.trim()) {
+      return result.detail;
+    }
+    if (Array.isArray(result?.detail) && result.detail[0]?.msg) {
+      return result.detail[0].msg;
+    }
+    return fallback;
+  }
+
   function formatProcessingError(result, fallback) {
     const failure = result && typeof result === "object" ? result.error : null;
     if (typeof failure?.message === "string") {
@@ -711,14 +724,9 @@
       }
 
       if (!response.ok) {
-        let detail = `Could not save changes (HTTP ${response.status}).`;
-        if (response.status === 404) {
-          detail = "This Entry could not be found.";
-        } else if (typeof result?.detail === "string") {
-          detail = result.detail;
-        } else if (Array.isArray(result?.detail) && result.detail[0]?.msg) {
-          detail = result.detail[0].msg;
-        }
+        const detail = response.status === 404
+          ? "This Entry could not be found."
+          : formatApiError(result, `Could not save changes (HTTP ${response.status}).`);
         throw new Error(detail);
       }
 
@@ -1130,9 +1138,7 @@
       if (!response.ok) {
         const detail = response.status === 404
           ? "This Entry could not be found."
-          : typeof result?.detail === "string"
-            ? result.detail
-            : `Could not delete Entry (HTTP ${response.status}).`;
+          : formatApiError(result, `Could not delete Entry (HTTP ${response.status}).`);
         throw new Error(detail);
       }
 
@@ -1603,7 +1609,15 @@
       });
 
       if (!response.ok) {
-        throw new Error(`Transcription failed (HTTP ${response.status}).`);
+        let errorPayload = null;
+        try {
+          errorPayload = await response.json();
+        } catch {
+          errorPayload = null;
+        }
+        throw new Error(
+          formatApiError(errorPayload, `Transcription failed (HTTP ${response.status}).`),
+        );
       }
 
       const result = await response.json();
@@ -1701,13 +1715,15 @@
           audio_duration_seconds: audioDurationSeconds,
         }),
       });
-      const result = await response.json();
+      let result = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
 
       if (!response.ok) {
-        const detail = typeof result.detail === "string"
-          ? result.detail
-          : `Saving failed (HTTP ${response.status}).`;
-        throw new Error(detail);
+        throw new Error(formatApiError(result, `Saving failed (HTTP ${response.status}).`));
       }
       if (!result || typeof result.id !== "string") {
         throw new Error("The journal returned an invalid saved Entry.");
