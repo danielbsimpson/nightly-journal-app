@@ -206,8 +206,8 @@ nightly-journal-app/
 - [x] Add `Makefile` targets: `make start`, `make backend`, `make frontend`, `make clean`
 - [x] Add hot-reload for backend: `uvicorn --reload --host 127.0.0.1`
 - [x] Serve frontend via FastAPI static files or a separate `live-server`
-- [ ] Write at least one full-pipeline integration test: record audio → transcribe → process → save → retrieve, injecting fake Whisper and llama.cpp dependencies
-- [ ] Keep routine API/pipeline tests independent of model downloads and services; add an opt-in live smoke test using a short audio fixture and fixed transcript, asserting non-empty transcription and a schema-valid Draft
+- [x] Write at least one full-pipeline integration test: record audio → transcribe → process → save → retrieve, injecting fake Whisper and llama.cpp dependencies
+- [x] Keep routine API/pipeline tests independent of model downloads and services; add an opt-in live smoke test using a short audio fixture and fixed transcript, asserting non-empty transcription and a schema-valid Draft
 - [x] Add a test that a Journal Day boundary case (00:40 entry) buckets to the previous day
 - [ ] Add basic input validation and error handling throughout the API
 - [x] Lint with `ruff check backend/`

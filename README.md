@@ -487,6 +487,26 @@ with `.venv/bin/python -m pip install -r requirements-dev.txt`,
 All launch paths bind to `127.0.0.1` by default; do not expose the unauthenticated
 journal API to a network interface.
 
+### Testing
+
+- **Routine tests** (`pytest`) run fast and deterministically with fake Whisper and `llama.cpp` dependencies, including the full-pipeline integration test (`backend/tests/test_pipeline.py`). They require no model downloads or live services.
+- **Opt-in live smoke tests** (`backend/tests/test_live_smoke.py`, marked `@pytest.mark.live`) are excluded from the routine `pytest` command via `pyproject.toml`. They verify the real local Whisper runtime on the short audio fixture (`backend/tests/fixtures/smoke_sample.wav`, asserting a non-empty Transcript) and the real `llama-server` on both a fixed transcript and the full audio-to-Entry pipeline (asserting a schema-valid Draft).
+
+**Live smoke test prerequisites:**
+1. Developer dependencies installed (`requirements-dev.txt`).
+2. A local Whisper model available to `faster-whisper` (`WHISPER_MODEL`, default `base`; `WHISPER_DEVICE`, default `auto`).
+3. `llama-server` running locally with a loaded GGUF model at `LLAMA_SERVER_URL` (default `http://localhost:8080`), e.g. `llama-server -m /path/to/model.gguf --port 8080 --jinja`.
+
+```powershell
+# Windows PowerShell — opt-in live smoke test
+.\.venv\Scripts\python.exe -m pytest -m live
+```
+
+```bash
+# macOS / Linux — opt-in live smoke test
+.venv/bin/python -m pytest -m live
+```
+
 ---
 
 ## License

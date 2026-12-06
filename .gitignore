@@ -17,6 +17,7 @@ node_modules/
 *.webm
 *.m4a
 *.ogg
+!backend/tests/fixtures/*.wav
 
 # Development caches
 .pytest_cache/

@@ -18,12 +18,14 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -136,8 +138,12 @@ async def _lifespan(app: FastAPI):
     initialize_journal_directories(journals_dir)
     count = app.state.entry_index.rebuild(journals_dir)
     logger.info("Indexed %d journal entries from %s.", count, journals_dir)
-    app.state.transcriber = _load_transcriber(settings)
-    if check_llama_server(settings.llama_server_url):
+    loader = app.state.transcriber_loader or _load_transcriber
+    app.state.transcriber = loader(settings)
+    if check_llama_server(
+        settings.llama_server_url,
+        transport=app.state.llm_transport,
+    ):
         logger.info("llama-server is reachable at %s.", settings.llama_server_url)
     else:
         logger.warning(
@@ -148,18 +154,28 @@ async def _lifespan(app: FastAPI):
     yield
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    transcriber_loader: Callable[[Settings], Transcriber | None] | None = None,
+    llm_transport: httpx.BaseTransport | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title="Voice Journal", lifespan=_lifespan)
     app.state.settings = settings
     app.state.transcriber = None
+    app.state.transcriber_loader = transcriber_loader
+    app.state.llm_transport = llm_transport
     app.state.entry_index = EntryIndex()
 
     @app.get("/health")
     def health() -> dict:
         transcriber = app.state.transcriber
         transcription_ready = transcriber is not None
-        processing_ready = check_llama_server(app.state.settings.llama_server_url)
+        processing_ready = check_llama_server(
+            app.state.settings.llama_server_url,
+            transport=app.state.llm_transport,
+        )
         status = "ready" if transcription_ready and processing_ready else "degraded"
         return {
             "status": status,
@@ -218,6 +234,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.settings,
             existing_tags=request.existing_tags,
             endpoint="/process",
+            transport=app.state.llm_transport,
         )
 
     @app.get("/entries", response_model=list[EntryMetadata])
@@ -343,6 +360,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.settings,
             existing_tags=app.state.entry_index.preferred_tags(),
             endpoint=f"/entries/{entry_id}/reprocess",
+            transport=app.state.llm_transport,
         )
 
     @app.delete("/entries/{entry_id}")
@@ -372,12 +390,20 @@ def _run_processing(
     *,
     existing_tags: list[str],
     endpoint: str,
+    transport: httpx.BaseTransport | None = None,
 ) -> Draft | JSONResponse:
     try:
+        if transport is None:
+            return process_transcript(
+                transcript,
+                settings,
+                existing_tags=existing_tags,
+            )
         return process_transcript(
             transcript,
             settings,
             existing_tags=existing_tags,
+            transport=transport,
         )
     except tuple(_PROCESS_ERRORS) as error:
         status, code, message = _PROCESS_ERRORS[type(error)]
