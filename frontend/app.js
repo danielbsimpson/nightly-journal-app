@@ -83,6 +83,7 @@
   const cancelEditButton = document.querySelector("#cancel-edit-button");
   const editEntryButton = document.querySelector("#edit-entry-button");
   const reprocessEntryButton = document.querySelector("#reprocess-entry-button");
+  const exportEntryMarkdownLink = document.querySelector("#export-entry-markdown-link");
   const reprocessDraftPanel = document.querySelector("#reprocess-draft-panel");
   const reprocessDraftTitle = document.querySelector("#reprocess-draft-title");
   const reprocessDraftSummary = document.querySelector("#reprocess-draft-summary");
@@ -544,6 +545,7 @@
     }));
     detailActions.hidden = actionItems.length === 0;
     detailTranscript.textContent = entry.raw_transcript;
+    exportEntryMarkdownLink.href = `/entries/${encodeURIComponent(entry.id)}/export?format=markdown`;
   }
 
   function enterEditMode(initialValues = currentDetailEntry, statusNote = "") {

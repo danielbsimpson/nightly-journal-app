@@ -1330,6 +1330,53 @@ audio {
   border: 0;
 }
 
+.sidebar-export {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar-export .eyebrow {
+  margin-bottom: 10px;
+  font-size: 9px;
+}
+
+.sidebar-export-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.export-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgb(12 18 24 / 28%);
+  color: var(--ink);
+  font-size: 11px;
+  text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.export-link:hover {
+  border-color: var(--accent);
+  background: rgb(224 164 88 / 12%);
+  color: var(--accent-bright);
+}
+
+.export-link:focus-visible,
+.export-entry-link:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 3px;
+}
+
+.export-entry-link {
+  text-decoration: none;
+}
+
 [hidden] {
   display: none !important;
 }

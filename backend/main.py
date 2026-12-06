@@ -25,16 +25,26 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.config import Settings, get_settings
+from backend.export import (
+    ExportFormat,
+    SingleEntryExportFormat,
+    entry_export_filename,
+    render_entry_markdown,
+    render_json_export,
+    render_markdown_export,
+    render_markdown_zip_export,
+)
 from backend.index import EntryIndex
 from backend.journal import (
     delete_entry,
     initialize_journal_directories,
     journal_day_for,
+    load_all_entries,
     load_entry,
     save_entry,
     update_entry,
@@ -232,6 +242,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             now=_current_time(),
         )
 
+    @app.get("/export")
+    def export_entries(format: ExportFormat = ExportFormat.JSON) -> Response:
+        entries = load_all_entries(Path(app.state.settings.journals_dir))
+        day_boundary_hour = app.state.settings.day_boundary_hour
+        if format is ExportFormat.MARKDOWN:
+            return _attachment_response(
+                render_markdown_export(entries, day_boundary_hour=day_boundary_hour),
+                "text/markdown; charset=utf-8",
+                "voice-journal-export.md",
+            )
+        if format is ExportFormat.ZIP:
+            return _attachment_response(
+                render_markdown_zip_export(entries, day_boundary_hour=day_boundary_hour),
+                "application/zip",
+                "voice-journal-export.zip",
+            )
+        return _attachment_response(
+            render_json_export(
+                entries,
+                day_boundary_hour=day_boundary_hour,
+                exported_at=_current_time(),
+            ),
+            "application/json; charset=utf-8",
+            "voice-journal-export.json",
+        )
+
+    @app.get("/entries/{entry_id}/export")
+    def export_single_entry(
+        entry_id: UUID,
+        format: SingleEntryExportFormat = SingleEntryExportFormat.MARKDOWN,
+    ) -> Response:
+        entry = load_entry(entry_id, Path(app.state.settings.journals_dir))
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Entry not found.")
+        day_boundary_hour = app.state.settings.day_boundary_hour
+        if format is SingleEntryExportFormat.JSON:
+            return _attachment_response(
+                render_json_export(
+                    [entry],
+                    day_boundary_hour=day_boundary_hour,
+                    exported_at=_current_time(),
+                ),
+                "application/json; charset=utf-8",
+                entry_export_filename(entry, day_boundary_hour=day_boundary_hour, extension="json"),
+            )
+        return _attachment_response(
+            render_entry_markdown(entry, day_boundary_hour=day_boundary_hour).encode("utf-8"),
+            "text/markdown; charset=utf-8",
+            entry_export_filename(entry, day_boundary_hour=day_boundary_hour, extension="md"),
+        )
+
     @app.get("/entries/{entry_id}", response_model=EntryDetail)
     def get_entry(entry_id: UUID) -> EntryDetail:
         entry = load_entry(entry_id, Path(app.state.settings.journals_dir))
@@ -329,6 +390,14 @@ def _run_processing(
 
 def _current_time() -> datetime:
     return datetime.now(timezone.utc)  # noqa: UP017
+
+
+def _attachment_response(content: bytes, media_type: str, filename: str) -> Response:
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 def _entry_detail(entry: Entry, day_boundary_hour: int) -> EntryDetail:

@@ -10,6 +10,7 @@ desktop/tablet layouts.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import shutil
 import socket
@@ -17,6 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -1318,3 +1320,78 @@ def test_browser_insights_dashboard_empty_and_populated(monkeypatch, tmp_path):
 
     with _LiveServer(populated_app) as server, _HeadlessBrowser(browser_exe) as ws_url:
         asyncio.run(_run_populated(ws_url, server.url))
+
+
+def test_browser_export_links_download_json_markdown_and_zip(monkeypatch, tmp_path):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chromium-based browser available for headless acceptance tests.")
+
+    journals_dir = tmp_path / "journal"
+    entry = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 6, 15, 21, 0).astimezone(),
+        title="Exportable Evening",
+        mood="grateful",
+        tags=["backup", "evening", "rest"],
+        summary="A calm evening worth backing up.",
+        raw_transcript="Feeling calm and ready to back up my entries.",
+        action_items=["Verify backup"],
+    )
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: True)
+    app = main.create_app(Settings(journals_dir=str(journals_dir), day_boundary_hour=4))
+
+    async def _run(ws_url: str, base_url: str) -> tuple[dict[str, str], str]:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 900)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for("document.querySelectorAll('.entry-list-item').length === 1")
+
+            sidebar_links = await page.evaluate(
+                """(() => ({
+                    json: document.querySelector('#export-json-link').getAttribute('href'),
+                    markdown: document.querySelector('#export-markdown-link').getAttribute('href'),
+                    zip: document.querySelector('#export-zip-link').getAttribute('href'),
+                }))()"""
+            )
+            assert sidebar_links == {
+                "json": "/export?format=json",
+                "markdown": "/export?format=markdown",
+                "zip": "/export?format=zip",
+            }
+
+            # Open the Entry detail view and check the per-Entry Markdown export link
+            await page.evaluate("document.querySelector('.entry-list-item').click()")
+            await page.wait_for(
+                "document.querySelector('#entry-detail-view').hidden === false "
+                "&& document.querySelector('#detail-title').textContent === 'Exportable Evening'"
+            )
+            detail_export_href = await page.evaluate(
+                "document.querySelector('#export-entry-markdown-link').getAttribute('href')"
+            )
+            assert detail_export_href == f"/entries/{entry['id']}/export?format=markdown"
+            return sidebar_links, detail_export_href
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        sidebar_links, detail_export_href = asyncio.run(_run(ws_url, server.url))
+
+        # Verify each advertised link serves the expected format and content
+        json_resp = httpx.get(f"{server.url}{sidebar_links['json']}")
+        assert json_resp.status_code == 200
+        assert json_resp.json()["entry_count"] == 1
+        assert json_resp.json()["entries"][0]["id"] == entry["id"]
+
+        md_resp = httpx.get(f"{server.url}{sidebar_links['markdown']}")
+        assert md_resp.status_code == 200
+        assert "# Exportable Evening" in md_resp.text
+
+        zip_resp = httpx.get(f"{server.url}{sidebar_links['zip']}")
+        assert zip_resp.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(zip_resp.content), "r") as archive:
+            assert archive.namelist() == [f"2026-06-15_exportable-evening_{entry['id'][:8]}.md"]
+
+        single_md_resp = httpx.get(f"{server.url}{detail_export_href}")
+        assert single_md_resp.status_code == 200
+        assert "# Exportable Evening" in single_md_resp.text

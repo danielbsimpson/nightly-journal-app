@@ -38,7 +38,7 @@ The draft in step 4 lives in your browser and is never written to disk until you
 - 🔒 **Runs entirely on localhost** — nothing is sent anywhere
 - 📊 **Insights dashboard** — mood over time, tag cloud, and entry streaks *(planned)*
 - 🔍 **Search and tag filtering** *(planned)*
-- 📤 **Export to Markdown, JSON, or ZIP** *(planned)*
+- 📤 **Export to Markdown, JSON, or ZIP** — download portable backups of all saved entries or a single entry
 
 ---
 
@@ -73,6 +73,7 @@ nightly-journal-app/
 │   ├── stt.py              # faster-whisper transcription
 │   ├── llm.py              # llama.cpp client (summarize, tag, mood)
 │   ├── journal.py          # Entry JSON persistence
+│   ├── export.py           # Portable JSON, Markdown, and ZIP export
 │   ├── index.py            # In-memory entry index, built at startup
 │   └── models.py           # Pydantic schemas
 ├── journals/               # Your entries live here (gitignored)
@@ -239,8 +240,9 @@ The mood vocabulary is deliberately **not** configurable — see [Mood vocabular
 | `/entries/{id}` | GET | Get full entry by ID |
 | `/entries/{id}` | PATCH | Correct any model-derived field — never the transcript |
 | `/entries/{id}` | DELETE | Move an entry to `journals/.trash/` |
-| `/insights` | GET | Aggregated mood, tag, and streak data *(planned)* |
-| `/export` | GET | Download all entries as ZIP *(planned)* |
+| `/insights` | GET | Aggregated mood, tag, and streak data |
+| `/export` | GET | Download all saved entries as `format=json` (default), `format=markdown`, or `format=zip` (individual `.md` files) |
+| `/entries/{id}/export` | GET | Download a single saved entry as `format=markdown` (default) or `format=json` |
 
 `/process` is a pure function: it reads a transcript and returns a draft without touching disk. The draft lives in the browser until you `POST /entries`. The request body may also carry an optional `existing_tags` array — the author's current tag vocabulary, passed into the prompt as preferred terms; once entry storage lands (Phase 5) the backend index supplies this itself. Responses are returned complete rather than streamed. Each request has a 120-second total deadline, including the optional single repair attempt. Failures use `{ "error": { "code": "...", "message": "...", "retryable": true } }`: llama-server unavailable returns `503 LLM_UNAVAILABLE`, invalid output after repair returns `502 PROCESSING_FAILED`, and the deadline returns `504 PROCESSING_TIMEOUT`. The frontend keeps the transcript available for an explicit retry; no partial Draft or raw provider error is returned.
 
@@ -293,6 +295,39 @@ Files are named `YYYY-MM-DD_slugified-title_ab12cd34.json`, where the suffix is 
 The transcript is the record; everything else is interpretation. `PATCH` may change the **title, summary, mood, tags, and action items** — anything the model produced, so you can correct it when it gets you wrong. It may never change `raw_transcript`, `id`, `created_at`, or `audio_duration_seconds`. The first edit sets `edited_at`, so a hand-corrected mood stays distinguishable from a generated one.
 
 Since the recording is discarded after transcription, a transcript can never be regenerated — which is precisely why it is immutable.
+
+### Export formats
+
+All exports are generated strictly from saved Entries in `journals/` — unsaved Drafts and deleted Entries in `journals/.trash/` are never included. Entries are ordered chronologically by `created_at` (with `id` as tie-breaker).
+
+- **JSON (`GET /export?format=json`):** Downloads `voice-journal-export.json` (`application/json`) using a versioned, portable envelope:
+
+```json
+{
+  "schema_version": 1,
+  "exported_at": "2026-12-06T13:15:00Z",
+  "entry_count": 1,
+  "entries": [
+    {
+      "id": "a3f9c2d1-...",
+      "created_at": "2025-11-04T19:32:00Z",
+      "edited_at": null,
+      "journal_day": "2025-11-04",
+      "title": "A Tough Day Redeemed by an Evening Run",
+      "summary": "Work felt overwhelming with self-doubt...",
+      "mood": "reflective",
+      "valence": 0,
+      "tags": ["work", "mental health", "exercise", "productivity"],
+      "action_items": ["Block focus time tomorrow morning"],
+      "raw_transcript": "Today was really tough at work...",
+      "audio_duration_seconds": 47.0
+    }
+  ]
+}
+```
+
+- **Markdown (`GET /export?format=markdown`, `GET /entries/{id}/export?format=markdown`):** Downloads `voice-journal-export.md` (all saved Entries separated by horizontal rules) or `<journal_day>_<slug>_<id-prefix>.md` (single Entry with YAML frontmatter) with `text/markdown; charset=utf-8`. Each Entry includes its Title, metadata line (`Journal Day`, `Mood`, `Valence`, `Tags`), Summary, optional Action Items, and verbatim Transcript.
+- **ZIP (`GET /export?format=zip`):** Downloads `voice-journal-export.zip` (`application/zip`) containing one `<journal_day>_<slug>_<id-prefix>.md` file (with YAML frontmatter) per saved Entry.
 
 ---
 

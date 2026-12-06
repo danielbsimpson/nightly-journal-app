@@ -66,6 +66,35 @@
             Loading entries…
           </p>
           <div class="entries-list" id="entries-list" aria-label="Entries grouped by Journal Day"></div>
+          <div class="sidebar-export" id="sidebar-export" aria-label="Export saved entries">
+            <p class="eyebrow">Export backup</p>
+            <div class="sidebar-export-links">
+              <a
+                class="export-link"
+                id="export-json-link"
+                href="/export?format=json"
+                download="voice-journal-export.json"
+              >
+                JSON
+              </a>
+              <a
+                class="export-link"
+                id="export-markdown-link"
+                href="/export?format=markdown"
+                download="voice-journal-export.md"
+              >
+                Markdown
+              </a>
+              <a
+                class="export-link"
+                id="export-zip-link"
+                href="/export?format=zip"
+                download="voice-journal-export.zip"
+              >
+                ZIP
+              </a>
+            </div>
+          </div>
         </aside>
 
         <div class="journal-main">
@@ -315,6 +344,14 @@
                   <button class="text-button reprocess-entry-button" id="reprocess-entry-button" type="button" disabled>
                     Re-process
                   </button>
+                  <a
+                    class="text-button export-entry-link"
+                    id="export-entry-markdown-link"
+                    href="#"
+                    download
+                  >
+                    Export Markdown
+                  </a>
                 </div>
                 <button class="danger-text-button" id="delete-entry-button" type="button">
                   Delete entry

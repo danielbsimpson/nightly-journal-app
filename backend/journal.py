@@ -34,11 +34,17 @@ def journal_day_for(created_at: datetime, day_boundary_hour: int = 4) -> date:
     return local_dt.date()
 
 
+def slugify_title(title: str) -> str:
+    """Turn an Entry title into a readable lowercase filename slug."""
+
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "entry"
+
+
 def save_entry(entry: Entry, journals_dir: Path) -> Entry:
     """Persist an Entry as a readable, uniquely named JSON file."""
 
     initialize_journal_directories(journals_dir)
-    slug = re.sub(r"[^a-z0-9]+", "-", entry.title.lower()).strip("-") or "entry"
+    slug = slugify_title(entry.title)
     filename = f"{entry.created_at:%Y-%m-%d}_{slug}_{str(entry.id)[:8]}.json"
     path = journals_dir / filename
     with path.open("x", encoding="utf-8", newline="\n") as file:
