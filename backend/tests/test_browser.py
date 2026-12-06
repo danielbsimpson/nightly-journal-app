@@ -26,8 +26,9 @@ import pytest
 import uvicorn
 import websockets
 
-from backend import main
+from backend import llm, main
 from backend.config import Settings
+from backend.models import Draft
 
 _UTC = timezone.utc  # noqa: UP017
 
@@ -66,13 +67,18 @@ def _write_entry(
     summary: str,
     raw_transcript: str,
     action_items: list[str] | None = None,
+    edited_at: datetime | None = None,
 ) -> dict:
     journals_dir.mkdir(parents=True, exist_ok=True)
     entry_id = uuid4()
     payload = {
         "id": str(entry_id),
         "created_at": created_at.astimezone(_UTC).isoformat().replace("+00:00", "Z"),
-        "edited_at": None,
+        "edited_at": (
+            edited_at.astimezone(_UTC).isoformat().replace("+00:00", "Z")
+            if edited_at is not None
+            else None
+        ),
         "title": title,
         "summary": summary,
         "mood": mood,
@@ -711,6 +717,247 @@ def test_browser_edits_entry_details_safely_and_persists_without_renaming(
             )
             assert "not be found" in server_error["message"].lower()
             assert server_error["formHidden"] is False
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run_assertions(ws_url, server.url))
+
+
+def test_browser_reprocesses_entry_into_unsaved_draft_with_discard_apply_and_errors(
+    monkeypatch, tmp_path
+):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chrome/Edge browser executable found for browser-level test.")
+
+    journals_dir = tmp_path / "journal"
+    _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 16, 21, 0).astimezone(),
+        title="Earlier Walk",
+        mood="grateful",
+        tags=["walking", "clarity", "rest"],
+        summary="A brisk evening walk.",
+        raw_transcript="Walking outside cleared my head.",
+    )
+    edited_timestamp = datetime(2026, 11, 17, 23, 15).astimezone()
+    entry = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 11, 17, 22, 0).astimezone(),
+        edited_at=edited_timestamp,
+        title="Hand-Edited Title",
+        mood="reflective",
+        tags=["focus", "clarity", "evening"],
+        summary="My carefully hand-edited summary.",
+        raw_transcript="Exact immutable spoken words from Tuesday evening.",
+        action_items=["Keep my hand-edited action item"],
+    )
+    entry_files = list(journals_dir.glob(f"*_{entry['id'][:8]}.json"))
+    assert len(entry_files) == 1
+    original_path = entry_files[0]
+    original_disk_text = original_path.read_text(encoding="utf-8")
+
+    first_draft = Draft(
+        title="Fresh Draft Title",
+        summary="A newly generated summary from the immutable Transcript.",
+        mood="hopeful",
+        tags=["clarity", "rest", "focus"],
+        action_items=["Protect tomorrow morning"],
+    )
+    applied_draft = Draft(
+        title="Applied Draft Title",
+        summary="A refined re-processed summary ready to apply.",
+        mood="grateful",
+        tags=["clarity", "gratitude", "rest"],
+        action_items=["Share thanks with Sam"],
+    )
+
+    calls: list[dict] = []
+    outcomes: list[Draft | Exception] = [
+        first_draft,
+        llm.LLMUnavailableError("llama-server is down"),
+        applied_draft,
+        applied_draft,
+    ]
+
+    def fake_process_transcript(transcript, settings, *, existing_tags=(), **kwargs):
+        calls.append({"transcript": transcript, "existing_tags": list(existing_tags)})
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: True)
+    monkeypatch.setattr(main, "process_transcript", fake_process_transcript)
+    app = main.create_app(
+        Settings(journals_dir=str(journals_dir), day_boundary_hour=4)
+    )
+
+    async def _run_assertions(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 800)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for(
+                "document.querySelectorAll('.entry-list-item').length === 2 "
+                "&& document.querySelector('#processing-readiness').textContent === 'Ready'"
+            )
+
+            # Open the hand-edited Entry
+            await page.evaluate(
+                f"document.querySelector(\".entry-list-item[data-entry-id='{entry['id']}']\").click()"
+            )
+            await page.wait_for(
+                "!document.querySelector('#detail-body').hidden "
+                "&& document.querySelector('#detail-title').textContent === 'Hand-Edited Title'"
+            )
+            assert await page.evaluate(
+                "document.querySelector('#reprocess-entry-button').disabled"
+            ) is False
+
+            # 1. Re-process produces a new unsaved Draft without overwriting the saved Entry
+            await page.evaluate(
+                "document.querySelector('#reprocess-entry-button').click()"
+            )
+            await page.wait_for(
+                "!document.querySelector('#reprocess-draft-panel').hidden "
+                "&& document.querySelector('#reprocess-draft-title').textContent === 'Fresh Draft Title'"
+            )
+            draft_state = await page.evaluate(
+                """(() => ({
+                    draftTitle: document.querySelector('#reprocess-draft-title').textContent,
+                    draftSummary: document.querySelector('#reprocess-draft-summary').textContent,
+                    draftMood: document.querySelector('#reprocess-draft-mood').textContent,
+                    draftTags: Array.from(document.querySelectorAll('#reprocess-draft-tags li')).map(li => li.textContent),
+                    draftActions: Array.from(document.querySelectorAll('#reprocess-draft-action-items li')).map(li => li.textContent),
+                    savedTitle: document.querySelector('#detail-title').textContent,
+                    savedSummary: document.querySelector('#detail-summary').textContent,
+                    message: document.querySelector('#detail-message').textContent,
+                }))()"""
+            )
+            assert draft_state["draftTitle"] == "Fresh Draft Title"
+            assert draft_state["draftSummary"] == first_draft.summary
+            assert draft_state["draftMood"] == "Mood: hopeful"
+            assert draft_state["draftTags"] == ["clarity", "rest", "focus"]
+            assert draft_state["draftActions"] == ["Protect tomorrow morning"]
+            assert draft_state["savedTitle"] == "Hand-Edited Title"
+            assert draft_state["savedSummary"] == "My carefully hand-edited summary."
+            assert "not been changed" in draft_state["message"].lower()
+            assert original_path.read_text(encoding="utf-8") == original_disk_text
+            assert calls[0]["transcript"] == "Exact immutable spoken words from Tuesday evening."
+            assert calls[0]["existing_tags"][0] == "clarity"
+            assert set(calls[0]["existing_tags"]) == {
+                "clarity",
+                "evening",
+                "focus",
+                "rest",
+                "walking",
+            }
+
+            # 2. Discard the Draft -> panel hides, saved Entry remains untouched
+            await page.evaluate(
+                "document.querySelector('#discard-reprocess-draft-button').click()"
+            )
+            discard_state = await page.evaluate(
+                """(() => ({
+                    panelHidden: document.querySelector('#reprocess-draft-panel').hidden,
+                    savedTitle: document.querySelector('#detail-title').textContent,
+                    savedSummary: document.querySelector('#detail-summary').textContent,
+                    message: document.querySelector('#detail-message').textContent,
+                }))()"""
+            )
+            assert discard_state["panelHidden"] is True
+            assert discard_state["savedTitle"] == "Hand-Edited Title"
+            assert discard_state["savedSummary"] == "My carefully hand-edited summary."
+            assert "discarded" in discard_state["message"].lower()
+            assert original_path.read_text(encoding="utf-8") == original_disk_text
+
+            # 3. Processing error -> shows error envelope message, preserves saved Entry
+            await page.evaluate(
+                "document.querySelector('#reprocess-entry-button').click()"
+            )
+            await page.wait_for(
+                "document.querySelector('#detail-message').dataset.error === 'true'"
+            )
+            error_state = await page.evaluate(
+                """(() => ({
+                    message: document.querySelector('#detail-message').textContent,
+                    panelHidden: document.querySelector('#reprocess-draft-panel').hidden,
+                    savedTitle: document.querySelector('#detail-title').textContent,
+                }))()"""
+            )
+            assert "LLM_UNAVAILABLE" in error_state["message"]
+            assert error_state["panelHidden"] is True
+            assert error_state["savedTitle"] == "Hand-Edited Title"
+            assert original_path.read_text(encoding="utf-8") == original_disk_text
+
+            # 4. Re-process -> Apply to edit form -> Cancel still preserves saved Entry
+            await page.evaluate(
+                "document.querySelector('#reprocess-entry-button').click()"
+            )
+            await page.wait_for(
+                "!document.querySelector('#reprocess-draft-panel').hidden "
+                "&& document.querySelector('#reprocess-draft-title').textContent === 'Applied Draft Title'"
+            )
+            await page.evaluate(
+                "document.querySelector('#apply-reprocess-draft-button').click()"
+            )
+            prefilled = await page.evaluate(
+                """(() => ({
+                    panelHidden: document.querySelector('#reprocess-draft-panel').hidden,
+                    formHidden: document.querySelector('#entry-edit-form').hidden,
+                    title: document.querySelector('#edit-title').value,
+                    mood: document.querySelector('#edit-mood').value,
+                    summary: document.querySelector('#edit-summary').value,
+                    tags: document.querySelector('#edit-tags').value,
+                    actionItems: document.querySelector('#edit-action-items').value,
+                }))()"""
+            )
+            assert prefilled["panelHidden"] is True
+            assert prefilled["formHidden"] is False
+            assert prefilled["title"] == "Applied Draft Title"
+            assert prefilled["mood"] == "grateful"
+            assert prefilled["summary"] == applied_draft.summary
+            assert prefilled["tags"] == "clarity, gratitude, rest"
+            assert prefilled["actionItems"] == "Share thanks with Sam"
+            assert original_path.read_text(encoding="utf-8") == original_disk_text
+
+            await page.evaluate(
+                "document.querySelector('#cancel-edit-button').click()"
+            )
+            assert await page.evaluate(
+                "document.querySelector('#entry-edit-form').hidden "
+                "&& document.querySelector('#detail-title').textContent === 'Hand-Edited Title'"
+            ) is True
+            assert original_path.read_text(encoding="utf-8") == original_disk_text
+
+            # 5. Re-process -> Apply to edit form -> Save changes explicitly updates Entry
+            await page.evaluate(
+                "document.querySelector('#reprocess-entry-button').click()"
+            )
+            await page.wait_for(
+                "!document.querySelector('#reprocess-draft-panel').hidden "
+                "&& document.querySelector('#reprocess-draft-title').textContent === 'Applied Draft Title'"
+            )
+            await page.evaluate(
+                "document.querySelector('#apply-reprocess-draft-button').click()"
+            )
+            await page.evaluate(
+                "document.querySelector('#save-edit-button').click()"
+            )
+            await page.wait_for(
+                "document.querySelector('#entry-edit-form').hidden "
+                "&& document.querySelector('#detail-title').textContent === 'Applied Draft Title'"
+            )
+
+            assert list(journals_dir.glob(f"*_{entry['id'][:8]}.json")) == [original_path]
+            disk_after = json.loads(original_path.read_text(encoding="utf-8"))
+            assert disk_after["title"] == "Applied Draft Title"
+            assert disk_after["summary"] == applied_draft.summary
+            assert disk_after["mood"] == "grateful"
+            assert disk_after["tags"] == ["clarity", "gratitude", "rest"]
+            assert disk_after["action_items"] == ["Share thanks with Sam"]
+            assert disk_after["raw_transcript"] == "Exact immutable spoken words from Tuesday evening."
+            assert disk_after["edited_at"] == entry["edited_at"]
 
     with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
         asyncio.run(_run_assertions(ws_url, server.url))

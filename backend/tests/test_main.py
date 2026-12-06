@@ -870,3 +870,156 @@ def test_patch_entry_returns_404_for_unknown_id(monkeypatch, tmp_path):
         )
 
     assert response.status_code == 404
+
+
+# ─── POST /entries/{id}/reprocess ───────────────────────────────────────
+
+REPROCESSED_DRAFT = Draft(
+    title="Fresh Perspective on a Quiet Evening",
+    summary="Looking back, the evening felt calmer and more grounded than before.",
+    mood="hopeful",
+    tags=["clarity", "rest", "reflection"],
+    action_items=["Keep tomorrow morning clear"],
+)
+
+
+def test_reprocess_entry_uses_saved_transcript_and_preferred_tags_without_overwriting(
+    monkeypatch, tmp_path
+):
+    journals_dir = tmp_path / "journal"
+    calls = []
+
+    def fake_process_transcript(transcript, settings, *, existing_tags=(), **kwargs):
+        calls.append({"transcript": transcript, "existing_tags": list(existing_tags)})
+        return REPROCESSED_DRAFT
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "process_transcript", fake_process_transcript)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        first = client.post(
+            "/entries",
+            json={
+                **ENTRY_PAYLOAD,
+                "title": "Morning Walk",
+                "tags": ["walking", "focus", "clarity"],
+            },
+        ).json()
+        target = client.post(
+            "/entries",
+            json={
+                **ENTRY_PAYLOAD,
+                "title": "Evening Check-in",
+                "tags": ["work", "rest", "reflection"],
+                "raw_transcript": "Exact immutable spoken words from Tuesday night.",
+            },
+        ).json()
+        # Hand-edit the target Entry before re-processing
+        edited = client.patch(
+            f"/entries/{target['id']}",
+            json={
+                "title": "Hand-Edited Title",
+                "summary": "Carefully hand-edited summary.",
+                "tags": ["clarity", "gratitude", "rest"],
+            },
+        ).json()
+
+        target_file = next(journals_dir.glob(f"*_{target['id'][:8]}.json"))
+        disk_before = target_file.read_text(encoding="utf-8")
+
+        response = client.post(f"/entries/{target['id']}/reprocess")
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "title": REPROCESSED_DRAFT.title,
+            "summary": REPROCESSED_DRAFT.summary,
+            "mood": "hopeful",
+            "tags": ["clarity", "rest", "reflection"],
+            "action_items": ["Keep tomorrow morning clear"],
+        }
+
+        # Used saved immutable Transcript and current preferred Tags from the index
+        assert len(calls) == 1
+        assert calls[0]["transcript"] == "Exact immutable spoken words from Tuesday night."
+        assert set(calls[0]["existing_tags"]) == {
+            "clarity",
+            "focus",
+            "gratitude",
+            "rest",
+            "walking",
+        }
+        assert "work" not in calls[0]["existing_tags"]
+        # Most frequent tag ("clarity", used in both Entries) is ranked first
+        assert calls[0]["existing_tags"][0] == "clarity"
+
+        # Saved Entry (including hand-edited fields and edited_at) is never overwritten
+        assert target_file.read_text(encoding="utf-8") == disk_before
+        detail_after = client.get(f"/entries/{target['id']}").json()
+        assert detail_after == edited
+        listed_ids = {item["id"] for item in client.get("/entries").json()}
+        assert listed_ids == {first["id"], target["id"]}
+
+
+def test_reprocess_entry_returns_404_for_unknown_id(monkeypatch, tmp_path):
+    journals_dir = tmp_path / "journal"
+    calls = []
+
+    def fake_process_transcript(transcript, settings, *, existing_tags=(), **kwargs):
+        calls.append(transcript)
+        return REPROCESSED_DRAFT
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "process_transcript", fake_process_transcript)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        response = client.post(f"/entries/{uuid4()}/reprocess")
+
+    assert response.status_code == 404
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (llm.LLMUnavailableError("down: secret cuda trace"), 503, "LLM_UNAVAILABLE"),
+        (llm.ProcessingFailedError("bad json"), 502, "PROCESSING_FAILED"),
+        (llm.ProcessingTimeoutError("too slow"), 504, "PROCESSING_TIMEOUT"),
+    ],
+)
+def test_reprocess_entry_maps_processing_errors_without_modifying_entry(
+    monkeypatch, tmp_path, error, status, code
+):
+    journals_dir = tmp_path / "journal"
+
+    def fake_process_transcript(transcript, settings, *, existing_tags=(), **kwargs):
+        raise error
+
+    monkeypatch.setattr(main, "_load_transcriber", lambda settings: None)
+    monkeypatch.setattr(main, "process_transcript", fake_process_transcript)
+    client = _client(
+        monkeypatch,
+        transcriber=None,
+        settings=Settings(journals_dir=str(journals_dir)),
+    )
+
+    with client:
+        created = client.post("/entries", json=ENTRY_PAYLOAD).json()
+        entry_file = next(journals_dir.glob(f"*_{created['id'][:8]}.json"))
+        disk_before = entry_file.read_text(encoding="utf-8")
+
+        response = client.post(f"/entries/{created['id']}/reprocess")
+
+        _assert_error_envelope(response, status, code)
+        assert "secret cuda trace" not in response.text
+        assert entry_file.read_text(encoding="utf-8") == disk_before
+        assert client.get(f"/entries/{created['id']}").json()["title"] == ENTRY_PAYLOAD["title"]

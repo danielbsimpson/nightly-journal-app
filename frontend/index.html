@@ -243,15 +243,53 @@
                 </div>
               </form>
 
+              <section
+                class="draft-panel reprocess-draft-panel"
+                id="reprocess-draft-panel"
+                aria-labelledby="reprocess-draft-heading"
+                hidden
+              >
+                <div class="section-heading">
+                  <div>
+                    <p class="eyebrow">Unsaved Draft</p>
+                    <h2 id="reprocess-draft-heading">Re-processed Draft</h2>
+                  </div>
+                </div>
+                <p class="reprocess-draft-note">
+                  Your saved Entry has not been changed. Review this Draft, then apply it to the edit form or discard it.
+                </p>
+                <h3 id="reprocess-draft-title"></h3>
+                <p class="draft-summary" id="reprocess-draft-summary"></p>
+                <p class="draft-mood" id="reprocess-draft-mood"></p>
+                <ul class="draft-tags" id="reprocess-draft-tags" aria-label="Re-processed draft tags"></ul>
+                <div class="draft-actions" id="reprocess-draft-actions" hidden>
+                  <h3>Action items</h3>
+                  <ul id="reprocess-draft-action-items"></ul>
+                </div>
+                <div class="draft-commit-actions">
+                  <button class="primary-button" id="apply-reprocess-draft-button" type="button">
+                    Apply to edit form
+                  </button>
+                  <button class="text-button" id="discard-reprocess-draft-button" type="button">
+                    Discard draft
+                  </button>
+                </div>
+              </section>
+
               <details class="transcript-disclosure" id="detail-transcript-disclosure">
                 <summary>Original Transcript</summary>
                 <p class="detail-transcript-text" id="detail-transcript"></p>
               </details>
 
               <div class="detail-footer-actions">
-                <button class="text-button edit-entry-button" id="edit-entry-button" type="button">
-                  Edit entry
-                </button>
+                <div class="detail-primary-actions">
+                  <button class="text-button edit-entry-button" id="edit-entry-button" type="button">
+                    Edit entry
+                  </button>
+                  <button class="text-button reprocess-entry-button" id="reprocess-entry-button" type="button" disabled>
+                    Re-process
+                  </button>
+                </div>
                 <button class="danger-text-button" id="delete-entry-button" type="button">
                   Delete entry
                 </button>

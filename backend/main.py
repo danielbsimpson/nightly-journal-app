@@ -196,24 +196,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "audio_duration_seconds": result.audio_duration_seconds,
         }
 
-    @app.post("/process")
-    def process(request: ProcessRequest) -> Draft:
+    @app.post("/process", response_model=Draft)
+    def process(request: ProcessRequest) -> Draft | JSONResponse:
         if not request.transcript.strip():
             raise HTTPException(status_code=422, detail="The transcript was empty.")
 
-        try:
-            return process_transcript(
-                request.transcript,
-                app.state.settings,
-                existing_tags=request.existing_tags,
-            )
-        except tuple(_PROCESS_ERRORS) as error:
-            status, code, message = _PROCESS_ERRORS[type(error)]
-            logger.error("/process failed with %s: %s", code, error)
-            return JSONResponse(
-                status_code=status,
-                content={"error": {"code": code, "message": message, "retryable": True}},
-            )
+        return _run_processing(
+            request.transcript,
+            app.state.settings,
+            existing_tags=request.existing_tags,
+            endpoint="/process",
+        )
 
     @app.get("/entries", response_model=list[EntryMetadata])
     def list_entries() -> list[EntryMetadata]:
@@ -261,6 +254,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.entry_index.add(updated)
         return _entry_detail(updated, app.state.settings.day_boundary_hour)
 
+    @app.post("/entries/{entry_id}/reprocess", response_model=Draft)
+    def reprocess_entry(entry_id: UUID) -> Draft | JSONResponse:
+        entry = load_entry(entry_id, Path(app.state.settings.journals_dir))
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Entry not found.")
+        return _run_processing(
+            entry.raw_transcript,
+            app.state.settings,
+            existing_tags=app.state.entry_index.preferred_tags(),
+            endpoint=f"/entries/{entry_id}/reprocess",
+        )
+
     @app.delete("/entries/{entry_id}")
     def remove_entry(entry_id: UUID) -> dict[str, str]:
         try:
@@ -280,6 +285,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")
 
     return app
+
+
+def _run_processing(
+    transcript: str,
+    settings: Settings,
+    *,
+    existing_tags: list[str],
+    endpoint: str,
+) -> Draft | JSONResponse:
+    try:
+        return process_transcript(
+            transcript,
+            settings,
+            existing_tags=existing_tags,
+        )
+    except tuple(_PROCESS_ERRORS) as error:
+        status, code, message = _PROCESS_ERRORS[type(error)]
+        logger.error("%s failed with %s: %s", endpoint, code, error)
+        return JSONResponse(
+            status_code=status,
+            content={"error": {"code": code, "message": message, "retryable": True}},
+        )
 
 
 def _entry_detail(entry: Entry, day_boundary_hour: int) -> EntryDetail:

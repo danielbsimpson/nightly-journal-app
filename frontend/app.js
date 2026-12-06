@@ -64,6 +64,16 @@
   const saveEditButton = document.querySelector("#save-edit-button");
   const cancelEditButton = document.querySelector("#cancel-edit-button");
   const editEntryButton = document.querySelector("#edit-entry-button");
+  const reprocessEntryButton = document.querySelector("#reprocess-entry-button");
+  const reprocessDraftPanel = document.querySelector("#reprocess-draft-panel");
+  const reprocessDraftTitle = document.querySelector("#reprocess-draft-title");
+  const reprocessDraftSummary = document.querySelector("#reprocess-draft-summary");
+  const reprocessDraftMood = document.querySelector("#reprocess-draft-mood");
+  const reprocessDraftTags = document.querySelector("#reprocess-draft-tags");
+  const reprocessDraftActions = document.querySelector("#reprocess-draft-actions");
+  const reprocessDraftActionItems = document.querySelector("#reprocess-draft-action-items");
+  const applyReprocessDraftButton = document.querySelector("#apply-reprocess-draft-button");
+  const discardReprocessDraftButton = document.querySelector("#discard-reprocess-draft-button");
   const deleteEntryButton = document.querySelector("#delete-entry-button");
   const deleteConfirmPanel = document.querySelector("#delete-confirm-panel");
   const confirmDeleteButton = document.querySelector("#confirm-delete-button");
@@ -94,6 +104,8 @@
   let detailRequestToken = 0;
   let isEditingEntry = false;
   let savingEditInProgress = false;
+  let reprocessingInProgress = false;
+  let reprocessedDraft = null;
   let deletingInProgress = false;
 
   // Hard ceiling matching the backend's 600-second limit. The browser stops
@@ -257,12 +269,20 @@
     entriesList.replaceChildren(fragment);
   }
 
+  function isDetailBusy() {
+    return deletingInProgress || savingEditInProgress || reprocessingInProgress;
+  }
+
   function updateDetailControls() {
-    const deleteDisabled = deletingInProgress || savingEditInProgress || !selectedEntryId;
+    const busy = isDetailBusy();
+    const deleteDisabled = busy || !selectedEntryId;
     deleteEntryButton.disabled = deleteDisabled;
     confirmDeleteButton.disabled = deleteDisabled;
     cancelDeleteButton.disabled = deletingInProgress;
-    editEntryButton.disabled = isEditingEntry || savingEditInProgress || deletingInProgress || !selectedEntryId;
+    editEntryButton.disabled = isEditingEntry || busy || !currentDetailEntry;
+    reprocessEntryButton.disabled = !processingReady || isEditingEntry || busy || !currentDetailEntry;
+    applyReprocessDraftButton.disabled = !reprocessedDraft || busy || !currentDetailEntry;
+    discardReprocessDraftButton.disabled = !reprocessedDraft || busy;
     saveEditButton.disabled = savingEditInProgress || deletingInProgress || !selectedEntryId;
     cancelEditButton.disabled = savingEditInProgress;
     editTitleInput.disabled = savingEditInProgress;
@@ -270,6 +290,91 @@
     editSummaryInput.disabled = savingEditInProgress;
     editTagsInput.disabled = savingEditInProgress;
     editActionItemsInput.disabled = savingEditInProgress;
+  }
+
+  function clearDraftElements(elements) {
+    elements.panel.hidden = true;
+    elements.title.textContent = "";
+    elements.summary.textContent = "";
+    elements.mood.textContent = "";
+    elements.tags.replaceChildren();
+    elements.actionItems.replaceChildren();
+    elements.actions.hidden = true;
+  }
+
+  function populateDraftElements(elements, draft) {
+    elements.title.textContent = draft.title;
+    elements.summary.textContent = draft.summary;
+    elements.mood.textContent = `Mood: ${draft.mood}`;
+    elements.tags.replaceChildren(...draft.tags.map((tag) => {
+      const item = document.createElement("li");
+      item.textContent = tag;
+      return item;
+    }));
+    const actionItems = Array.isArray(draft.action_items) ? draft.action_items : [];
+    elements.actionItems.replaceChildren(...actionItems.map((actionItem) => {
+      const item = document.createElement("li");
+      item.textContent = actionItem;
+      return item;
+    }));
+    elements.actions.hidden = actionItems.length === 0;
+    elements.panel.hidden = false;
+  }
+
+  function formatProcessingError(result, fallback) {
+    const failure = result && typeof result === "object" ? result.error : null;
+    if (typeof failure?.message === "string") {
+      return `${failure.code ? `${failure.code}: ` : ""}${failure.message}`;
+    }
+    return fallback;
+  }
+
+  const recordDraftElements = {
+    panel: draftPanel,
+    title: draftHeading,
+    summary: draftSummary,
+    mood: draftMood,
+    tags: draftTags,
+    actions: draftActions,
+    actionItems: draftActionItems,
+  };
+
+  const reprocessDraftElements = {
+    panel: reprocessDraftPanel,
+    title: reprocessDraftTitle,
+    summary: reprocessDraftSummary,
+    mood: reprocessDraftMood,
+    tags: reprocessDraftTags,
+    actions: reprocessDraftActions,
+    actionItems: reprocessDraftActionItems,
+  };
+
+  function clearReprocessedDraft() {
+    reprocessedDraft = null;
+    clearDraftElements(reprocessDraftElements);
+  }
+
+  function renderReprocessedDraft(draft) {
+    reprocessedDraft = draft;
+    populateDraftElements(reprocessDraftElements, draft);
+  }
+
+  function isValidDraft(result) {
+    return Boolean(
+      result
+      && typeof result === "object"
+      && !Array.isArray(result)
+      && typeof result.title === "string"
+      && typeof result.summary === "string"
+      && typeof result.mood === "string"
+      && Array.isArray(result.tags)
+      && result.tags.every((tag) => typeof tag === "string")
+      && (
+        result.action_items === undefined
+        || (Array.isArray(result.action_items)
+          && result.action_items.every((item) => typeof item === "string"))
+      ),
+    );
   }
 
   function resetDeleteConfirmation() {
@@ -336,22 +441,99 @@
     detailTranscript.textContent = entry.raw_transcript;
   }
 
-  function enterEditMode() {
-    if (!currentDetailEntry || isEditingEntry || savingEditInProgress || deletingInProgress) {
+  function enterEditMode(initialValues = currentDetailEntry, statusNote = "") {
+    if (!currentDetailEntry || !initialValues || isEditingEntry || isDetailBusy()) {
       return;
     }
     resetDeleteConfirmation();
-    editTitleInput.value = currentDetailEntry.title;
-    editMoodSelect.value = currentDetailEntry.mood;
-    editSummaryInput.value = currentDetailEntry.summary;
-    editTagsInput.value = currentDetailEntry.tags.join(", ");
-    editActionItemsInput.value = (currentDetailEntry.action_items || []).join("\n");
+    clearReprocessedDraft();
+    editTitleInput.value = initialValues.title;
+    editMoodSelect.value = initialValues.mood;
+    editSummaryInput.value = initialValues.summary;
+    editTagsInput.value = initialValues.tags.join(", ");
+    editActionItemsInput.value = (initialValues.action_items || []).join("\n");
     isEditingEntry = true;
     detailReadView.hidden = true;
     entryEditForm.hidden = false;
-    setStatusMessage(detailMessage, "");
+    setStatusMessage(detailMessage, statusNote);
     updateDetailControls();
     editTitleInput.focus();
+  }
+
+  async function reprocessEntry() {
+    if (!selectedEntryId || !currentDetailEntry || !processingReady || isEditingEntry || isDetailBusy()) {
+      return;
+    }
+
+    const entryId = selectedEntryId;
+    const requestToken = detailRequestToken;
+    resetDeleteConfirmation();
+    clearReprocessedDraft();
+    reprocessingInProgress = true;
+    updateDetailControls();
+    setStatusMessage(detailMessage, "Re-processing Transcript into a new Draft…");
+
+    try {
+      const response = await fetch(`/entries/${encodeURIComponent(entryId)}/reprocess`, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      });
+      let result = null;
+      try {
+        result = await response.json();
+      } catch {
+        result = null;
+      }
+
+      if (!response.ok) {
+        const fallback = response.status === 404
+          ? "This Entry could not be found."
+          : typeof result?.detail === "string"
+            ? result.detail
+            : `Re-processing failed (HTTP ${response.status}).`;
+        throw new Error(formatProcessingError(result, fallback));
+      }
+
+      if (!isValidDraft(result)) {
+        throw new Error("The processing service returned an invalid Draft.");
+      }
+
+      if (requestToken === detailRequestToken) {
+        renderReprocessedDraft(result);
+        setStatusMessage(detailMessage, "New Draft ready. Your saved Entry has not been changed.");
+      }
+    } catch (error) {
+      if (requestToken === detailRequestToken) {
+        setStatusMessage(
+          detailMessage,
+          error.message || "Re-processing failed. Please try again.",
+          true,
+        );
+      }
+    } finally {
+      reprocessingInProgress = false;
+      updateDetailControls();
+    }
+  }
+
+  function applyReprocessedDraftToEditForm() {
+    if (!reprocessedDraft || !currentDetailEntry || isDetailBusy()) {
+      return;
+    }
+    const draft = reprocessedDraft;
+    enterEditMode(
+      draft,
+      "Review the Draft in the edit form and click Save changes to update this Entry, or Cancel to keep it unchanged.",
+    );
+  }
+
+  function discardReprocessedDraft() {
+    if (!reprocessedDraft || isDetailBusy()) {
+      return;
+    }
+    clearReprocessedDraft();
+    setStatusMessage(detailMessage, "Re-processed Draft discarded. Your saved Entry was not changed.");
+    updateDetailControls();
   }
 
   async function saveEntryEdit(event) {
@@ -469,6 +651,7 @@
     detailRequestToken += 1;
     selectedEntryId = null;
     currentDetailEntry = null;
+    clearReprocessedDraft();
     exitEditMode();
     resetDeleteConfirmation();
     entryDetailView.hidden = true;
@@ -481,6 +664,7 @@
     const requestToken = ++detailRequestToken;
     selectedEntryId = entryId;
     currentDetailEntry = null;
+    clearReprocessedDraft();
     exitEditMode();
     resetDeleteConfirmation();
     updateSidebarSelection();
@@ -521,9 +705,10 @@
   }
 
   function requestDeleteConfirmation() {
-    if (!selectedEntryId || deletingInProgress || savingEditInProgress) {
+    if (!selectedEntryId || isDetailBusy()) {
       return;
     }
+    clearReprocessedDraft();
     if (isEditingEntry) {
       exitEditMode();
     }
@@ -571,6 +756,7 @@
       if (requestToken === detailRequestToken) {
         selectedEntryId = null;
         currentDetailEntry = null;
+        clearReprocessedDraft();
         exitEditMode();
         deleteConfirmPanel.hidden = true;
         detailBody.hidden = true;
@@ -796,18 +982,13 @@
     setActionMessage("");
     setProcessingMessage("");
     updateControls();
+    updateDetailControls();
   }
 
   function clearTranscript() {
     transcriptPanel.hidden = true;
     transcriptText.value = "";
-    draftPanel.hidden = true;
-    draftHeading.textContent = "";
-    draftSummary.textContent = "";
-    draftMood.textContent = "";
-    draftTags.replaceChildren();
-    draftActionItems.replaceChildren();
-    draftActions.hidden = true;
+    clearDraftElements(recordDraftElements);
     draftCommitActions.hidden = true;
     draftMessage.textContent = "";
     draftMessage.dataset.error = "false";
@@ -831,22 +1012,7 @@
     draftCommitActions.hidden = false;
     draftMessage.textContent = "";
     draftMessage.dataset.error = "false";
-    draftHeading.textContent = draft.title;
-    draftSummary.textContent = draft.summary;
-    draftMood.textContent = `Mood: ${draft.mood}`;
-    draftTags.replaceChildren(...draft.tags.map((tag) => {
-      const item = document.createElement("li");
-      item.textContent = tag;
-      return item;
-    }));
-    const actionItems = Array.isArray(draft.action_items) ? draft.action_items : [];
-    draftActionItems.replaceChildren(...actionItems.map((actionItem) => {
-      const item = document.createElement("li");
-      item.textContent = actionItem;
-      return item;
-    }));
-    draftActions.hidden = actionItems.length === 0;
-    draftPanel.hidden = false;
+    populateDraftElements(recordDraftElements, draft);
   }
 
   function chooseMimeType() {
@@ -1069,27 +1235,9 @@
       const result = await response.json();
 
       if (!response.ok) {
-        const failure = result && typeof result === "object" ? result.error : null;
-        const detail = typeof failure?.message === "string"
-          ? `${failure.code ? `${failure.code}: ` : ""}${failure.message}`
-          : `Processing failed (HTTP ${response.status}).`;
-        throw new Error(detail);
+        throw new Error(formatProcessingError(result, `Processing failed (HTTP ${response.status}).`));
       }
-      if (
-        !result
-        || typeof result !== "object"
-        || Array.isArray(result)
-        || typeof result.title !== "string"
-        || typeof result.summary !== "string"
-        || typeof result.mood !== "string"
-        || !Array.isArray(result.tags)
-        || !result.tags.every((tag) => typeof tag === "string")
-        || (
-          result.action_items !== undefined
-          && (!Array.isArray(result.action_items)
-            || !result.action_items.every((item) => typeof item === "string"))
-        )
-      ) {
+      if (!isValidDraft(result)) {
         throw new Error("The processing service returned an invalid Draft.");
       }
 
@@ -1169,6 +1317,7 @@
     draftCommitActions.hidden = true;
     setProcessingMessage("Draft discarded. It was not saved.");
     updateControls();
+    updateDetailControls();
   }
 
   async function loadHealth() {
@@ -1213,6 +1362,7 @@
     }
 
     updateControls();
+    updateDetailControls();
   }
 
   recordButton.addEventListener("click", () => {
@@ -1234,7 +1384,12 @@
   discardDraftButton.addEventListener("click", discardDraft);
   newEntryButton.addEventListener("click", showRecordView);
   backToRecordButton.addEventListener("click", showRecordView);
-  editEntryButton.addEventListener("click", enterEditMode);
+  editEntryButton.addEventListener("click", () => {
+    enterEditMode();
+  });
+  reprocessEntryButton.addEventListener("click", reprocessEntry);
+  applyReprocessDraftButton.addEventListener("click", applyReprocessedDraftToEditForm);
+  discardReprocessDraftButton.addEventListener("click", discardReprocessedDraft);
   entryEditForm.addEventListener("submit", saveEntryEdit);
   cancelEditButton.addEventListener("click", () => {
     if (!savingEditInProgress) {
@@ -1254,7 +1409,7 @@
     stopWaveform();
     stopTracks();
     releaseRecordingUrl();
-    if (currentDraft && !draftSaved) {
+    if ((currentDraft && !draftSaved) || reprocessedDraft) {
       event.preventDefault();
       event.returnValue = "";
     }

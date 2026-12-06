@@ -7,6 +7,7 @@ or loads every Transcript.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -85,3 +86,11 @@ class EntryIndex:
             reverse=True,
         )
         return [item.to_metadata(day_boundary_hour) for item in ordered]
+
+    def preferred_tags(self) -> list[str]:
+        """Return unique Tags across active Entries, most frequent first."""
+
+        counts: Counter[str] = Counter()
+        for entry in self._entries.values():
+            counts.update(entry.tags)
+        return [tag for tag, _ in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]
