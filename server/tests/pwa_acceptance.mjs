@@ -17,6 +17,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -418,6 +419,250 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
     if (cdp) cdp.close();
     if (chromeProc) chromeProc.kill();
     if (serverProc) serverProc.kill();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+function startMockHttpServer(handler) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer(handler);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({ server, url: `http://127.0.0.1:${port}` });
+    });
+    server.on("error", reject);
+  });
+}
+
+test("iOS PWA mobile acceptance: record, retry processing without losing transcript, edit Draft, and save Entry", async (t) => {
+  const browserPath = findBrowser();
+  if (!browserPath) {
+    t.skip("No Chrome/Edge browser found on this machine.");
+    return;
+  }
+
+  const serverBin = findServerBinary();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nightly-pwa-record-test-"));
+  const journalsDir = path.join(tempRoot, "journals");
+  const chromeProfileDir = path.join(tempRoot, "chrome-profile");
+  fs.mkdirSync(journalsDir, { recursive: true });
+  fs.mkdirSync(chromeProfileDir, { recursive: true });
+
+  let llamaAvailable = false;
+  const mockTranscript = "I wrapped up the sidecar supervision work tonight and feel relieved.";
+
+  const whisperMock = await startMockHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/inference") {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = Buffer.concat(chunks);
+        assert.ok(body.length > 0, "Expected non-empty uploaded recording");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            text: mockTranscript,
+            duration: 14.5,
+          })
+        );
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const llamaMock = await startMockHttpServer((req, res) => {
+    if (req.method === "GET" && req.url === "/health") {
+      res.writeHead(llamaAvailable ? 200 : 503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: llamaAvailable ? "ok" : "loading" }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        if (!llamaAvailable) {
+          res.writeHead(503, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "loading" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    title: "Sidecar Milestone Wrapped",
+                    summary: "I finished the sidecar supervision work tonight and felt relieved.",
+                    mood: "grateful",
+                    tags: ["work", "rust", "relief"],
+                    action_items: ["Push the branch tomorrow"],
+                  }),
+                },
+              },
+            ],
+          })
+        );
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const serverPort = await getFreePort();
+  const cdpPort = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${serverPort}`;
+
+  let serverProc = spawn(serverBin, [], {
+    env: {
+      ...process.env,
+      JOURNALS_DIR: journalsDir,
+      BACKEND_HOST: "127.0.0.1",
+      BACKEND_PORT: String(serverPort),
+      DAY_BOUNDARY_HOUR: "4",
+      WHISPER_SERVER_URL: whisperMock.url,
+      LLAMA_SERVER_URL: llamaMock.url,
+    },
+    stdio: "ignore",
+  });
+
+  let chromeProc = null;
+  let cdp = null;
+
+  try {
+    await waitForHttp(`${baseUrl}/health`);
+
+    chromeProc = spawn(
+      browserPath,
+      [
+        "--headless=new",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${chromeProfileDir}`,
+        "--use-fake-ui-for-media-stream",
+        "--use-fake-device-for-media-stream",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "about:blank",
+      ],
+      { stdio: "ignore" }
+    );
+
+    const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
+    const targets = await targetsRes.json();
+    const pageTarget = targets.find((item) => item.type === "page");
+    assert.ok(pageTarget?.webSocketDebuggerUrl, "Expected a CDP page target");
+
+    cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+
+    await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+    await cdp.waitFor("document.getElementById('offline-banner').hidden === true");
+
+    // 1. Switch to Record tab and verify recording is enabled even while LLM is unavailable (ADR-0003)
+    await cdp.eval("document.querySelector('[data-tab=\"record\"]').click()");
+    await cdp.waitFor("!document.getElementById('panel-record').hidden");
+    await cdp.waitFor("document.getElementById('record-toggle-btn').disabled === false");
+
+    const readinessText = await cdp.eval("document.getElementById('record-readiness-copy').textContent");
+    assert.ok(readinessText.includes("Transcription is ready"));
+
+    // 2. Choose the second optional Prompt
+    const initialPrompt = await cdp.eval("document.getElementById('prompt-preview').textContent");
+    await cdp.eval("document.getElementById('next-prompt-btn').click()");
+    const selectedPrompt = await cdp.eval("document.getElementById('prompt-preview').textContent");
+    assert.notEqual(selectedPrompt, initialPrompt);
+
+    // 3. Record a real MediaRecorder clip (fake audio device) and stop
+    await cdp.eval("document.getElementById('record-toggle-btn').click()");
+    await cdp.waitFor("document.getElementById('record-toggle-btn').classList.contains('is-recording')");
+    await new Promise((r) => setTimeout(r, 350));
+    await cdp.eval("document.getElementById('record-toggle-btn').click()");
+
+    // 4. Transcription succeeds, processing fails -> Transcript preserved with Retry button
+    await cdp.waitFor("!document.getElementById('transcript-recovery-card').hidden");
+    assert.equal(
+      await cdp.eval("document.getElementById('recovery-transcript').textContent"),
+      mockTranscript
+    );
+
+    // 5. Bring llama-server up and click Retry processing without re-recording
+    llamaAvailable = true;
+    await cdp.eval("document.getElementById('retry-process-btn').click()");
+    await cdp.waitFor("!document.getElementById('draft-review-card').hidden");
+
+    assert.equal(
+      await cdp.eval("document.getElementById('draft-title').value"),
+      "Sidecar Milestone Wrapped"
+    );
+    assert.equal(
+      await cdp.eval("document.getElementById('draft-transcript').textContent"),
+      mockTranscript
+    );
+    assert.ok(
+      (await cdp.eval("document.getElementById('draft-prompt-badge').textContent")).includes(selectedPrompt)
+    );
+
+    // 6. Edit Draft fields and save Entry
+    await cdp.eval(`(() => {
+      document.getElementById('draft-title').value = 'Sidecar Pipeline Complete';
+      document.getElementById('draft-mood').value = 'excited';
+      document.getElementById('draft-tags').value = 'rust, sidecars, milestone';
+      document.getElementById('draft-summary').value = 'Completed the managed AI sidecars and recording pipeline.';
+      document.getElementById('draft-action-items').value = 'Close issue #27';
+      document.getElementById('save-draft-btn').click();
+    })()`);
+
+    // 7. Verify navigation to saved Entry detail view with edited fields & immutable Transcript
+    await cdp.waitFor(
+      "!document.getElementById('panel-entries').hidden && !document.getElementById('entry-detail-view').hidden && document.getElementById('detail-title').textContent === 'Sidecar Pipeline Complete'"
+    );
+    assert.equal(
+      await cdp.eval("document.getElementById('detail-transcript').textContent"),
+      mockTranscript
+    );
+    assert.equal(
+      await cdp.eval("document.getElementById('detail-mood').textContent"),
+      "excited"
+    );
+
+    // 8. Verify exactly 1 JSON Entry file on disk (zero audio files) and zero browser storage
+    const savedFiles = fs.readdirSync(journalsDir).filter((name) => name !== ".trash");
+    assert.equal(savedFiles.length, 1);
+    assert.ok(savedFiles[0].endsWith(".json"), `Expected only JSON entry file, got ${savedFiles[0]}`);
+
+    const storageState = await cdp.eval(`(async () => ({
+      localStorageKeys: localStorage.length,
+      sessionStorageKeys: sessionStorage.length,
+      indexedDbCount: indexedDB.databases ? (await indexedDB.databases()).length : 0,
+      cacheCount: 'caches' in window ? (await caches.keys()).length : 0,
+    }))()`);
+    assert.equal(storageState.localStorageKeys, 0);
+    assert.equal(storageState.sessionStorageKeys, 0);
+    assert.equal(storageState.indexedDbCount, 0);
+    assert.equal(storageState.cacheCount, 0);
+  } finally {
+    if (cdp) cdp.close();
+    if (chromeProc) chromeProc.kill();
+    if (serverProc) serverProc.kill();
+    whisperMock.server.close();
+    llamaMock.server.close();
     await new Promise((r) => setTimeout(r, 200));
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

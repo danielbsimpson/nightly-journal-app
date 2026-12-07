@@ -1,7 +1,7 @@
 //! Nightly Journal cross-platform Rust server binary.
 
 use nightly_journal_server::config::Settings;
-use nightly_journal_server::router::build_app;
+use nightly_journal_server::router::build_app_with_supervisor;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let settings = Settings::from_env().map_err(std::io::Error::other)?;
     let bind_target = (settings.host.clone(), settings.port);
-    let app = build_app(settings)?;
+    let (app, supervisor) = build_app_with_supervisor(settings)?;
 
     let listener = TcpListener::bind(bind_target).await?;
     let bound_addr = listener.local_addr()?;
@@ -25,6 +25,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+
+    supervisor.shutdown().await;
 
     Ok(())
 }

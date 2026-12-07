@@ -153,16 +153,97 @@
           <div class="section-header">
             <h1>Record</h1>
           </div>
-          <div class="card">
-            <p class="eyebrow">Optional Prompt</p>
+
+          <div class="card" id="record-prompt-card">
+            <div class="card-header-row">
+              <p class="eyebrow">Optional Prompt</p>
+              <button type="button" class="text-btn" id="toggle-prompt-btn" aria-pressed="true">Using prompt</button>
+            </div>
             <p class="prompt-preview" id="prompt-preview">Loading prompts…</p>
-            <button type="button" class="btn-secondary" id="next-prompt-btn">Another prompt</button>
+            <div class="prompt-actions">
+              <button type="button" class="btn-secondary" id="next-prompt-btn">Another prompt</button>
+            </div>
           </div>
-          <div class="card">
-            <p class="eyebrow">Voice Pipeline</p>
-            <p class="muted-copy" id="record-readiness-copy">
-              Managed Whisper and LLM sidecars will connect here in the next milestone. Recordings remain strictly transient and are never stored on your phone.
-            </p>
+
+          <div class="card recorder-card" id="recorder-card">
+            <p class="eyebrow">Voice Recording</p>
+            <p class="muted-copy" id="record-readiness-copy">Checking transcription &amp; LLM readiness…</p>
+            <div class="recorder-controls">
+              <p class="record-timer" id="record-timer" aria-live="off">00:00</p>
+              <button type="button" class="record-btn" id="record-toggle-btn">
+                <span class="record-btn-dot" aria-hidden="true"></span>
+                <span id="record-toggle-label">Start recording</span>
+              </button>
+              <p class="status-line" id="record-status" role="status" aria-live="polite">
+                Recordings are transient and discarded immediately after transcription.
+              </p>
+            </div>
+            <p class="error-banner" id="record-error" role="alert" hidden></p>
+          </div>
+
+          <!-- Transcript Preserved on Processing Error -->
+          <div class="card" id="transcript-recovery-card" hidden aria-label="Transcript recovery">
+            <p class="eyebrow">Processing Interrupted — Transcript Preserved</p>
+            <p class="error-banner" id="process-error-copy" role="alert"></p>
+            <div class="recovery-transcript-box">
+              <h3>Verbatim Transcript</h3>
+              <p class="transcript-text" id="recovery-transcript"></p>
+            </div>
+            <div class="edit-form-actions">
+              <button type="button" class="btn-primary" id="retry-process-btn">Retry processing</button>
+              <button type="button" class="btn-secondary" id="discard-transcript-btn">Discard</button>
+            </div>
+          </div>
+
+          <!-- Draft Review & Edit View -->
+          <div class="card" id="draft-review-card" hidden aria-label="Draft review">
+            <div class="card-header-row">
+              <p class="eyebrow">Review Draft</p>
+              <button type="button" class="text-btn" id="reprocess-draft-btn">Re-process</button>
+            </div>
+            <p class="detail-prompt" id="draft-prompt-badge" hidden></p>
+            <p class="error-banner" id="draft-error" role="alert" hidden></p>
+
+            <form id="draft-review-form" class="edit-form">
+              <div class="field-group">
+                <label for="draft-title">Title</label>
+                <input id="draft-title" name="title" type="text" maxlength="300" required>
+              </div>
+              <div class="field-group">
+                <label for="draft-mood">Mood</label>
+                <select id="draft-mood" name="mood" required>
+                  <option value="grateful">Grateful</option>
+                  <option value="excited">Excited</option>
+                  <option value="hopeful">Hopeful</option>
+                  <option value="reflective">Reflective</option>
+                  <option value="neutral">Neutral</option>
+                  <option value="anxious">Anxious</option>
+                  <option value="frustrated">Frustrated</option>
+                  <option value="sad">Sad</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="draft-tags">Tags (3–5, comma-separated)</label>
+                <input id="draft-tags" name="tags" type="text" required>
+              </div>
+              <div class="field-group">
+                <label for="draft-summary">Summary</label>
+                <textarea id="draft-summary" name="summary" rows="5" required></textarea>
+              </div>
+              <div class="field-group">
+                <label for="draft-action-items">Action Items (one per line)</label>
+                <textarea id="draft-action-items" name="action_items" rows="3"></textarea>
+              </div>
+              <div class="edit-form-actions">
+                <button type="submit" class="btn-primary" id="save-draft-btn">Save Entry</button>
+                <button type="button" class="btn-secondary" id="discard-draft-btn">Discard</button>
+              </div>
+            </form>
+
+            <details class="transcript-box" id="draft-transcript-details" open>
+              <summary>Verbatim Transcript (immutable)</summary>
+              <p class="transcript-text" id="draft-transcript"></p>
+            </details>
           </div>
         </section>
 

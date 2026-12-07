@@ -17,9 +17,12 @@ const MOODS = [
   "sad",
 ];
 
+const MAX_RECORDING_SECONDS = 600;
+
 const state = {
   activeTab: "entries",
   online: true,
+  health: null,
   query: "",
   selectedMood: "",
   selectedTag: "",
@@ -27,8 +30,19 @@ const state = {
   tags: [],
   prompts: [],
   promptIndex: 0,
+  usePrompt: true,
   activeEntry: null,
   editing: false,
+  recording: {
+    active: false,
+    busy: false,
+    mediaRecorder: null,
+    stream: null,
+    chunks: [],
+    startedAt: 0,
+    timerId: null,
+  },
+  draftSession: null,
 };
 
 const els = {
@@ -79,8 +93,38 @@ const els = {
   editActionItems: document.getElementById("edit-action-items"),
   cancelEditBtn: document.getElementById("cancel-edit-btn"),
 
+  recordPromptCard: document.getElementById("record-prompt-card"),
+  togglePromptBtn: document.getElementById("toggle-prompt-btn"),
   promptPreview: document.getElementById("prompt-preview"),
   nextPromptBtn: document.getElementById("next-prompt-btn"),
+
+  recorderCard: document.getElementById("recorder-card"),
+  recordReadinessCopy: document.getElementById("record-readiness-copy"),
+  recordTimer: document.getElementById("record-timer"),
+  recordToggleBtn: document.getElementById("record-toggle-btn"),
+  recordToggleLabel: document.getElementById("record-toggle-label"),
+  recordStatus: document.getElementById("record-status"),
+  recordError: document.getElementById("record-error"),
+
+  transcriptRecoveryCard: document.getElementById("transcript-recovery-card"),
+  processErrorCopy: document.getElementById("process-error-copy"),
+  recoveryTranscript: document.getElementById("recovery-transcript"),
+  retryProcessBtn: document.getElementById("retry-process-btn"),
+  discardTranscriptBtn: document.getElementById("discard-transcript-btn"),
+
+  draftReviewCard: document.getElementById("draft-review-card"),
+  draftPromptBadge: document.getElementById("draft-prompt-badge"),
+  draftError: document.getElementById("draft-error"),
+  draftReviewForm: document.getElementById("draft-review-form"),
+  draftTitle: document.getElementById("draft-title"),
+  draftMood: document.getElementById("draft-mood"),
+  draftTags: document.getElementById("draft-tags"),
+  draftSummary: document.getElementById("draft-summary"),
+  draftActionItems: document.getElementById("draft-action-items"),
+  saveDraftBtn: document.getElementById("save-draft-btn"),
+  reprocessDraftBtn: document.getElementById("reprocess-draft-btn"),
+  discardDraftBtn: document.getElementById("discard-draft-btn"),
+  draftTranscript: document.getElementById("draft-transcript"),
 
   healthOverall: document.getElementById("health-overall"),
   healthTranscription: document.getElementById("health-transcription"),
@@ -103,11 +147,15 @@ function setOnlineStatus(isOnline) {
 
 async function apiFetch(path, options = {}) {
   try {
+    const isFormData =
+      typeof FormData !== "undefined" && options.body instanceof FormData;
     const response = await fetch(path, {
       cache: "no-store",
       ...options,
       headers: {
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.body && !isFormData
+          ? { "Content-Type": "application/json" }
+          : {}),
         ...(options.headers || {}),
       },
     });
@@ -292,6 +340,7 @@ async function loadTags() {
 async function loadHealth() {
   try {
     const health = await apiFetch("/health");
+    state.health = health;
     els.healthOverall.textContent = health.status;
     els.healthTranscription.textContent = health.transcription?.ready
       ? "Ready"
@@ -299,10 +348,39 @@ async function loadHealth() {
     els.healthProcessing.textContent = health.processing?.ready
       ? "Ready"
       : "Unavailable";
+    updateRecordReadiness();
   } catch {
+    state.health = null;
     els.healthOverall.textContent = "Offline";
     els.healthTranscription.textContent = "Offline";
     els.healthProcessing.textContent = "Offline";
+    updateRecordReadiness();
+  }
+}
+
+function updateRecordReadiness() {
+  if (!state.online || !state.health) {
+    els.recordReadinessCopy.textContent =
+      "Laptop server is offline. Recording requires a live connection to your laptop.";
+    els.recordToggleBtn.disabled = !state.recording.active;
+    return;
+  }
+
+  const sttReady = Boolean(state.health.transcription?.ready);
+  const llmReady = Boolean(state.health.processing?.ready);
+
+  if (sttReady && llmReady) {
+    els.recordReadinessCopy.textContent =
+      "Transcription and Draft processing are ready.";
+    els.recordToggleBtn.disabled = state.recording.busy;
+  } else if (sttReady && !llmReady) {
+    els.recordReadinessCopy.textContent =
+      "Transcription is ready. Draft processing is currently unavailable — you can still record and transcribe, then retry processing once the LLM sidecar returns.";
+    els.recordToggleBtn.disabled = state.recording.busy;
+  } else {
+    els.recordReadinessCopy.textContent =
+      "Transcription sidecar is unavailable. Start whisper-server on your laptop to record.";
+    els.recordToggleBtn.disabled = !state.recording.active;
   }
 }
 
@@ -315,13 +393,331 @@ async function loadPrompts() {
   }
 }
 
+function getSelectedPrompt() {
+  if (!state.usePrompt || !state.prompts.length) {
+    return null;
+  }
+  return state.prompts[state.promptIndex % state.prompts.length];
+}
+
 function renderCurrentPrompt() {
+  els.togglePromptBtn.setAttribute("aria-pressed", String(state.usePrompt));
+  els.togglePromptBtn.textContent = state.usePrompt ? "Using prompt" : "No prompt";
+  els.nextPromptBtn.disabled = !state.usePrompt || !state.prompts.length;
+
+  if (!state.usePrompt) {
+    els.promptPreview.textContent = "Freeform reflection (no prompt attached).";
+    els.promptPreview.classList.add("is-muted");
+    return;
+  }
+
+  els.promptPreview.classList.remove("is-muted");
   if (!state.prompts.length) {
     els.promptPreview.textContent = "No prompts available.";
     return;
   }
   els.promptPreview.textContent =
     state.prompts[state.promptIndex % state.prompts.length];
+}
+
+function formatElapsed(seconds) {
+  const clamped = Math.max(0, Math.floor(seconds));
+  const mins = String(Math.floor(clamped / 60)).padStart(2, "0");
+  const secs = String(clamped % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
+function pickRecordingMimeType() {
+  if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) {
+    return "";
+  }
+  const candidates = [
+    "audio/mp4",
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function extensionForMime(mime) {
+  if (!mime) return "webm";
+  if (mime.includes("mp4")) return "m4a";
+  if (mime.includes("ogg")) return "ogg";
+  if (mime.includes("wav")) return "wav";
+  return "webm";
+}
+
+function stopMediaTracks(stream) {
+  if (!stream) return;
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function resetRecorderUi() {
+  if (state.recording.timerId) {
+    clearInterval(state.recording.timerId);
+    state.recording.timerId = null;
+  }
+  state.recording.active = false;
+  state.recording.busy = false;
+  state.recording.mediaRecorder = null;
+  state.recording.chunks = [];
+  stopMediaTracks(state.recording.stream);
+  state.recording.stream = null;
+
+  els.recordToggleBtn.classList.remove("is-recording");
+  els.recordToggleLabel.textContent = "Start recording";
+  els.recordTimer.textContent = "00:00";
+  updateRecordReadiness();
+}
+
+function showRecordError(message) {
+  els.recordError.textContent = message;
+  els.recordError.hidden = false;
+}
+
+function clearRecordError() {
+  els.recordError.textContent = "";
+  els.recordError.hidden = true;
+}
+
+function resetDraftSession() {
+  state.draftSession = null;
+  els.transcriptRecoveryCard.hidden = true;
+  els.draftReviewCard.hidden = true;
+  els.recorderCard.hidden = false;
+  els.recordPromptCard.hidden = false;
+  els.draftError.hidden = true;
+  clearRecordError();
+  els.recordStatus.textContent =
+    "Recordings are transient and discarded immediately after transcription.";
+  resetRecorderUi();
+}
+
+async function startRecording() {
+  clearRecordError();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showRecordError("Microphone capture is not supported in this browser.");
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mimeType = pickRecordingMimeType();
+    const recorder = mimeType
+      ? new MediaRecorder(stream, { mimeType })
+      : new MediaRecorder(stream);
+
+    state.recording.stream = stream;
+    state.recording.mediaRecorder = recorder;
+    state.recording.chunks = [];
+    state.recording.active = true;
+    state.recording.startedAt = Date.now();
+
+    recorder.addEventListener("dataavailable", (event) => {
+      if (event.data && event.data.size > 0) {
+        state.recording.chunks.push(event.data);
+      }
+    });
+
+    recorder.addEventListener("stop", async () => {
+      const chunks = state.recording.chunks;
+      const actualMime = recorder.mimeType || mimeType || "audio/webm";
+      state.recording.chunks = [];
+      stopMediaTracks(state.recording.stream);
+      state.recording.stream = null;
+      if (state.recording.timerId) {
+        clearInterval(state.recording.timerId);
+        state.recording.timerId = null;
+      }
+      state.recording.active = false;
+      els.recordToggleBtn.classList.remove("is-recording");
+      els.recordToggleLabel.textContent = "Start recording";
+
+      let transientBlob = new Blob(chunks, { type: actualMime });
+      await handleCompletedRecording(transientBlob, actualMime);
+      transientBlob = null;
+    });
+
+    recorder.start();
+    els.recordToggleBtn.classList.add("is-recording");
+    els.recordToggleLabel.textContent = "Stop recording";
+    els.recordStatus.textContent = "Recording… tap Stop when you finish speaking.";
+    els.recordTimer.textContent = "00:00";
+
+    state.recording.timerId = setInterval(() => {
+      const elapsed = (Date.now() - state.recording.startedAt) / 1000;
+      els.recordTimer.textContent = formatElapsed(elapsed);
+      if (elapsed >= MAX_RECORDING_SECONDS && state.recording.active) {
+        stopRecording();
+      }
+    }, 250);
+  } catch (err) {
+    resetRecorderUi();
+    showRecordError(
+      err?.message || "Could not access the microphone. Check browser permissions."
+    );
+  }
+}
+
+function stopRecording() {
+  const recorder = state.recording.mediaRecorder;
+  if (recorder && recorder.state !== "inactive") {
+    recorder.stop();
+  }
+}
+
+async function handleCompletedRecording(blob, mimeType) {
+  state.recording.busy = true;
+  els.recordToggleBtn.disabled = true;
+  els.recordStatus.textContent = "Transcribing your recording…";
+  clearRecordError();
+
+  const prompt = getSelectedPrompt();
+  const ext = extensionForMime(mimeType);
+  const form = new FormData();
+  form.append("audio", blob, `recording.${ext}`);
+
+  try {
+    const result = await apiFetch("/transcribe", {
+      method: "POST",
+      body: form,
+    });
+    state.draftSession = {
+      transcript: result.transcript,
+      audioDurationSeconds: result.audio_duration_seconds,
+      prompt,
+      draft: null,
+    };
+    state.recording.busy = false;
+    await processCurrentTranscript();
+  } catch (err) {
+    state.recording.busy = false;
+    els.recordStatus.textContent =
+      "Recordings are transient and discarded immediately after transcription.";
+    showRecordError(err.message || "Transcription failed. Please try again.");
+    updateRecordReadiness();
+  }
+}
+
+async function processCurrentTranscript() {
+  if (!state.draftSession) return;
+
+  els.recordStatus.textContent = "Drafting your entry…";
+  els.retryProcessBtn.disabled = true;
+  els.reprocessDraftBtn.disabled = true;
+  els.draftError.hidden = true;
+  clearRecordError();
+
+  const payload = {
+    transcript: state.draftSession.transcript,
+    existing_tags: state.tags,
+  };
+  if (state.draftSession.prompt) {
+    payload.prompt = state.draftSession.prompt;
+  }
+
+  try {
+    const draft = await apiFetch("/process", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    state.draftSession.draft = draft;
+    renderDraftReview();
+  } catch (err) {
+    renderTranscriptRecovery(
+      err.message || "Draft processing failed. Your transcript is preserved below."
+    );
+  } finally {
+    els.retryProcessBtn.disabled = false;
+    els.reprocessDraftBtn.disabled = false;
+  }
+}
+
+function renderTranscriptRecovery(errorMessage) {
+  if (!state.draftSession) return;
+  els.recorderCard.hidden = true;
+  els.recordPromptCard.hidden = true;
+  els.draftReviewCard.hidden = true;
+  els.transcriptRecoveryCard.hidden = false;
+  els.processErrorCopy.textContent = errorMessage;
+  els.recoveryTranscript.textContent = state.draftSession.transcript;
+}
+
+function renderDraftReview() {
+  if (!state.draftSession || !state.draftSession.draft) return;
+  const { draft, transcript, prompt } = state.draftSession;
+
+  els.recorderCard.hidden = true;
+  els.recordPromptCard.hidden = true;
+  els.transcriptRecoveryCard.hidden = true;
+  els.draftReviewCard.hidden = false;
+  els.draftError.hidden = true;
+
+  if (prompt) {
+    els.draftPromptBadge.textContent = `Prompt: ${prompt}`;
+    els.draftPromptBadge.hidden = false;
+  } else {
+    els.draftPromptBadge.hidden = true;
+  }
+
+  els.draftTitle.value = draft.title;
+  els.draftMood.value = draft.mood;
+  els.draftTags.value = (draft.tags || []).join(", ");
+  els.draftSummary.value = draft.summary;
+  els.draftActionItems.value = (draft.action_items || []).join("\n");
+  els.draftTranscript.textContent = transcript;
+}
+
+async function submitDraftForm(event) {
+  event.preventDefault();
+  if (!state.draftSession) return;
+  els.draftError.hidden = true;
+  els.saveDraftBtn.disabled = true;
+
+  const tags = els.draftTags.value
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const actionItems = els.draftActionItems.value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const payload = {
+    title: els.draftTitle.value.trim(),
+    summary: els.draftSummary.value.trim(),
+    mood: els.draftMood.value,
+    tags,
+    action_items: actionItems,
+    raw_transcript: state.draftSession.transcript,
+    audio_duration_seconds: state.draftSession.audioDurationSeconds,
+  };
+  if (state.draftSession.prompt) {
+    payload.prompt = state.draftSession.prompt;
+  }
+
+  try {
+    const saved = await apiFetch("/entries", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    resetDraftSession();
+    await Promise.all([loadEntries(), loadTags()]);
+    switchTab("entries");
+    await openEntryDetail(saved.id);
+  } catch (err) {
+    els.draftError.textContent = err.message || "Could not save Entry.";
+    els.draftError.hidden = false;
+  } finally {
+    els.saveDraftBtn.disabled = false;
+  }
 }
 
 function renderEntryDetail(entry) {
@@ -473,7 +869,7 @@ function switchTab(tabName) {
   for (const panel of els.tabPanels) {
     panel.hidden = panel.dataset.tabPanel !== tabName;
   }
-  if (tabName === "settings") {
+  if (tabName === "settings" || tabName === "record") {
     loadHealth();
   }
 }
@@ -515,10 +911,31 @@ function bindEvents() {
   });
   els.confirmDeleteBtn.addEventListener("click", confirmDeleteEntry);
 
+  els.togglePromptBtn.addEventListener("click", () => {
+    state.usePrompt = !state.usePrompt;
+    renderCurrentPrompt();
+  });
   els.nextPromptBtn.addEventListener("click", () => {
     state.promptIndex += 1;
     renderCurrentPrompt();
   });
+
+  els.recordToggleBtn.addEventListener("click", () => {
+    if (state.recording.active) {
+      stopRecording();
+    } else {
+      startRecording();
+    }
+  });
+  els.retryProcessBtn.addEventListener("click", () => {
+    processCurrentTranscript();
+  });
+  els.discardTranscriptBtn.addEventListener("click", resetDraftSession);
+  els.reprocessDraftBtn.addEventListener("click", () => {
+    processCurrentTranscript();
+  });
+  els.discardDraftBtn.addEventListener("click", resetDraftSession);
+  els.draftReviewForm.addEventListener("submit", submitDraftForm);
 
   els.offlineRetryBtn.addEventListener("click", refreshAll);
 

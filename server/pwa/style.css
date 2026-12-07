@@ -566,6 +566,102 @@ textarea {
   font-weight: 600;
 }
 
+/* Record Tab & Draft Review */
+.card-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.card-header-row .eyebrow {
+  margin-bottom: 0;
+}
+
+.prompt-preview.is-muted {
+  color: var(--soft);
+  font-style: italic;
+}
+
+.prompt-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.recorder-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  text-align: center;
+}
+
+.record-timer {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.record-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 52px;
+  min-width: 210px;
+  padding: 12px 22px;
+  border-radius: 999px;
+  border: 1px solid rgb(217 166 135 / 45%);
+  background: var(--accent);
+  color: #111820;
+  font-size: 16px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.record-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.record-btn.is-recording {
+  background: var(--danger);
+  border-color: rgb(230 131 121 / 65%);
+  color: #111820;
+}
+
+.record-btn-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #111820;
+}
+
+.record-btn.is-recording .record-btn-dot {
+  border-radius: 2px;
+}
+
+.recovery-transcript-box {
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+
+.recovery-transcript-box h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
 /* Mobile Bottom Tab Bar with iOS Safe-Area Inset */
 .bottom-tab-bar {
   position: fixed;

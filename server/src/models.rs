@@ -15,6 +15,7 @@ pub const MAX_TAG_CHARS: usize = 64;
 pub const MAX_ACTION_ITEMS: usize = 50;
 pub const MAX_ACTION_ITEM_CHARS: usize = 500;
 pub const MAX_QUERY_CHARS: usize = 200;
+pub const MAX_EXISTING_TAGS: usize = 200;
 
 /// Fixed, closed emotional tone vocabulary matching `GLOSSARY.md` and Python `Mood`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -411,5 +412,104 @@ impl EntryDetail {
             journal_day,
             valence,
         }
+    }
+}
+
+/// Response body of `POST /transcribe`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TranscriptionResponse {
+    pub transcript: String,
+    pub audio_duration_seconds: f64,
+}
+
+/// Uncommitted processed Draft returned by `POST /process` and `POST /entries/{id}/reprocess`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    pub title: String,
+    pub summary: String,
+    pub mood: Mood,
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub action_items: Vec<String>,
+}
+
+impl Draft {
+    pub fn validate_and_normalize(mut self) -> Result<Self, Vec<FieldError>> {
+        let mut errors = Vec::new();
+        validate_non_blank_text("title", &self.title, MAX_TITLE_CHARS, &mut errors);
+        validate_non_blank_text("summary", &self.summary, MAX_SUMMARY_CHARS, &mut errors);
+        self.tags = normalize_tags(&self.tags, &mut errors);
+        self.action_items = validate_action_items(&self.action_items, &mut errors);
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        self.title = self.title.trim().to_string();
+        self.summary = self.summary.trim().to_string();
+        Ok(self)
+    }
+}
+
+/// Request body for `POST /process`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessRequest {
+    pub transcript: String,
+    #[serde(default)]
+    pub existing_tags: Vec<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct ValidatedProcessRequest {
+    pub transcript: String,
+    pub existing_tags: Vec<String>,
+    pub prompt: Option<String>,
+}
+
+impl ProcessRequest {
+    pub fn validate(self) -> Result<ValidatedProcessRequest, Vec<FieldError>> {
+        let mut errors = Vec::new();
+        validate_non_blank_text(
+            "transcript",
+            &self.transcript,
+            MAX_TRANSCRIPT_CHARS,
+            &mut errors,
+        );
+
+        if self.existing_tags.len() > MAX_EXISTING_TAGS {
+            errors.push(FieldError::new(
+                "existing_tags",
+                format!("Must contain at most {MAX_EXISTING_TAGS} item(s)."),
+            ));
+        }
+        let mut cleaned_tags = Vec::with_capacity(self.existing_tags.len());
+        for tag in &self.existing_tags {
+            let stripped = tag.trim().to_lowercase();
+            if stripped.is_empty() {
+                errors.push(FieldError::new("existing_tags", "Tags must not be blank."));
+            } else if stripped.chars().count() > MAX_TAG_CHARS {
+                errors.push(FieldError::new(
+                    "existing_tags",
+                    format!("Each tag must be at most {MAX_TAG_CHARS} characters."),
+                ));
+            } else {
+                cleaned_tags.push(stripped);
+            }
+        }
+
+        let prompt = validate_optional_prompt(self.prompt.as_deref(), &mut errors);
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok(ValidatedProcessRequest {
+            transcript: self.transcript,
+            existing_tags: cleaned_tags,
+            prompt,
+        })
     }
 }

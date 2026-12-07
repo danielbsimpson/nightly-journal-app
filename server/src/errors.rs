@@ -77,11 +77,77 @@ impl ApiError {
     }
 
     pub fn payload_too_large() -> Self {
+        Self::payload_too_large_with_message(
+            "The request payload exceeds the maximum allowed size.",
+        )
+    }
+
+    pub fn payload_too_large_with_message(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             code: "PAYLOAD_TOO_LARGE",
-            message: "The request payload exceeds the maximum allowed size.".to_string(),
+            message: message.into(),
             retryable: false,
+            fields: None,
+        }
+    }
+
+    pub fn unprocessable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "VALIDATION_ERROR",
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
+
+    pub fn transcription_unavailable() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "TRANSCRIPTION_UNAVAILABLE",
+            message: "Transcription is unavailable. Start whisper-server and try again.".to_string(),
+            retryable: true,
+            fields: None,
+        }
+    }
+
+    pub fn transcription_timeout() -> Self {
+        Self {
+            status: StatusCode::GATEWAY_TIMEOUT,
+            code: "TRANSCRIPTION_TIMEOUT",
+            message: "Transcription timed out. Please try again.".to_string(),
+            retryable: true,
+            fields: None,
+        }
+    }
+
+    pub fn llm_unavailable() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "LLM_UNAVAILABLE",
+            message: "The LLM server is unavailable. Start llama-server and try again.".to_string(),
+            retryable: true,
+            fields: None,
+        }
+    }
+
+    pub fn processing_failed() -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "PROCESSING_FAILED",
+            message: "The model could not produce a valid draft. Try again.".to_string(),
+            retryable: true,
+            fields: None,
+        }
+    }
+
+    pub fn processing_timeout() -> Self {
+        Self {
+            status: StatusCode::GATEWAY_TIMEOUT,
+            code: "PROCESSING_TIMEOUT",
+            message: "Processing took longer than 120 seconds. Try again.".to_string(),
+            retryable: true,
             fields: None,
         }
     }
