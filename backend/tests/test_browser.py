@@ -1652,3 +1652,60 @@ def test_browser_optional_prompt_flow_and_detail_display(monkeypatch, tmp_path):
     assert process_calls[0]["prompt"] == chosen_prompt
     assert process_calls[0]["transcript"] == transcript_text
 
+
+
+def test_browser_desktop_lan_phone_capture_settings_and_cert_instructions(tmp_path, monkeypatch):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chromium-based browser available for browser acceptance tests.")
+
+    journals_dir = tmp_path / "journals"
+    settings = Settings(
+        journals_dir=str(journals_dir),
+        lan_capture_enabled=True,
+        lan_capture_password="initial-lan-password",
+    )
+    monkeypatch.setattr(main, "check_llama_server", lambda *args, **kwargs: True)
+    app = main.create_app(settings, transcriber_loader=lambda _s: None)
+
+    async def _run(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 900)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for("document.body.dataset.clientMode === 'desktop'")
+            await page.evaluate("document.querySelector('#lan-settings-button').click()")
+            await page.wait_for(
+                "document.querySelector('#lan-settings-view').hidden === false "
+                "&& document.querySelector('#lan-cert-section').hidden === false"
+            )
+
+            lan_ui = await page.evaluate(
+                """(() => ({
+                    statusValue: document.querySelector('#lan-status-value').textContent,
+                    fingerprint: document.querySelector('#lan-cert-fingerprint').textContent,
+                    iosStepsCount: document.querySelectorAll('#lan-ios-steps li').length,
+                    androidStepsCount: document.querySelectorAll('#lan-android-steps li').length,
+                }))()"""
+            )
+            assert "Enabled (HTTPS" in lan_ui["statusValue"]
+            assert len(lan_ui["fingerprint"]) > 20
+            assert lan_ui["iosStepsCount"] >= 4
+            assert lan_ui["androidStepsCount"] >= 3
+
+            # Rotate the shared LAN password from the desktop UI.
+            await page.evaluate(
+                """(() => {
+                    const input = document.querySelector('#lan-new-password');
+                    input.value = 'rotated-lan-password';
+                    document.querySelector('#lan-password-form').requestSubmit();
+                })()"""
+            )
+            await page.wait_for(
+                "document.querySelector('#lan-password-message').textContent.includes('LAN password updated')"
+            )
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run(ws_url, server.url))
+
+    assert app.state.lan_auth.verify_password("rotated-lan-password") is True
+    assert app.state.lan_auth.verify_password("initial-lan-password") is False

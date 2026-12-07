@@ -19,10 +19,28 @@
           <span class="wordmark-mark" aria-hidden="true">n</span>
           <span>nightly<span class="wordmark-light"> journal</span></span>
         </a>
-        <p class="privacy-note">
-          <span class="privacy-dot" aria-hidden="true"></span>
-          Your voice stays on this device
-        </p>
+        <div class="header-actions">
+          <button
+            class="text-button header-nav-button"
+            id="lan-settings-button"
+            type="button"
+            aria-pressed="false"
+          >
+            Phone capture
+          </button>
+          <button
+            class="text-button header-nav-button"
+            id="phone-signout-button"
+            type="button"
+            hidden
+          >
+            Sign out
+          </button>
+          <p class="privacy-note" id="privacy-note">
+            <span class="privacy-dot" aria-hidden="true"></span>
+            <span id="privacy-note-text">Your voice stays on this device</span>
+          </p>
+        </div>
       </header>
 
       <div class="journal-workspace">
@@ -98,7 +116,67 @@
         </aside>
 
         <div class="journal-main">
+          <section class="journal-card phone-login-card" id="phone-login-view" aria-labelledby="phone-login-title" hidden>
+            <div class="card-topline">
+              <p class="eyebrow">LAN phone capture</p>
+              <p class="date-label">HTTPS · Capture only</p>
+            </div>
+            <h1 id="phone-login-title">Sign in to capture</h1>
+            <p class="intro">
+              Enter the shared LAN password configured on your desktop. Phone sessions can record, review a Draft, and save an Entry &mdash; your archive stays on your desktop.
+            </p>
+            <form class="lan-password-form" id="phone-login-form" novalidate>
+              <div class="edit-field">
+                <label class="eyebrow" for="phone-password-input">Shared LAN password</label>
+                <input
+                  id="phone-password-input"
+                  name="password"
+                  type="password"
+                  autocomplete="current-password"
+                  required
+                >
+              </div>
+              <div class="edit-form-actions">
+                <button class="primary-button" id="phone-login-submit" type="submit">
+                  Sign in
+                </button>
+              </div>
+              <p class="action-message" id="phone-login-message" role="status" aria-live="polite"></p>
+            </form>
+            <details class="transcript-disclosure lan-cert-disclosure" id="phone-cert-disclosure">
+              <summary>First time on this phone? Trust the local HTTPS certificate</summary>
+              <div class="lan-cert-instructions" id="phone-cert-instructions">
+                <p class="helper-text" id="phone-cert-summary"></p>
+                <p class="lan-fingerprint-row" id="phone-cert-fingerprint-row" hidden>
+                  <span class="eyebrow">SHA-256 fingerprint</span>
+                  <code id="phone-cert-fingerprint"></code>
+                </p>
+                <a
+                  class="export-link"
+                  id="phone-cert-download-link"
+                  href="/lan/certificate"
+                  download="nightly-journal-lan.crt"
+                >
+                  Download local certificate (.crt)
+                </a>
+                <div class="lan-steps-grid">
+                  <div>
+                    <p class="eyebrow">iPhone / iPad (Safari)</p>
+                    <ol class="lan-steps-list" id="phone-ios-steps"></ol>
+                  </div>
+                  <div>
+                    <p class="eyebrow">Android (Chrome)</p>
+                    <ol class="lan-steps-list" id="phone-android-steps"></ol>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </section>
+
           <section class="journal-card" id="record-view" aria-labelledby="page-title">
+        <div class="phone-offline-banner" id="phone-offline-banner" role="alert" hidden>
+          Offline capture is not supported on phone sessions. Reconnect to your local network to record or save.
+        </div>
         <div class="card-topline">
           <p class="eyebrow">A quiet moment for yourself</p>
           <p class="date-label" id="today-label"></p>
@@ -503,6 +581,96 @@
                 <ol class="frequent-tags-list" id="insights-tags-list"></ol>
               </section>
             </div>
+          </section>
+
+          <section class="journal-card lan-settings-card" id="lan-settings-view" aria-labelledby="lan-settings-title" hidden>
+            <div class="card-topline">
+              <p class="eyebrow">Optional LAN phone capture</p>
+              <button class="text-button" id="lan-back-button" type="button">
+                Back to record
+              </button>
+            </div>
+
+            <h1 id="lan-settings-title">Phone capture over HTTPS</h1>
+            <p class="intro">
+              Capture, review a Draft, and save Entries from your phone on your local network without exposing your journal archive.
+            </p>
+
+            <div class="lan-status-panel" id="lan-status-panel">
+              <div class="lan-status-row">
+                <div>
+                  <p class="eyebrow">Status</p>
+                  <p class="lan-status-value" id="lan-status-value">Loading…</p>
+                </div>
+                <div>
+                  <p class="eyebrow">Active phone sessions</p>
+                  <p class="lan-status-value" id="lan-active-sessions">0</p>
+                </div>
+              </div>
+              <p class="helper-text" id="lan-status-note"></p>
+              <div class="lan-urls-block" id="lan-urls-block" hidden>
+                <p class="eyebrow">Open on your phone (same Wi-Fi)</p>
+                <ul class="lan-urls-list" id="lan-urls-list"></ul>
+              </div>
+            </div>
+
+            <section class="lan-section" aria-labelledby="lan-password-heading">
+              <h2 id="lan-password-heading">Shared LAN password</h2>
+              <p class="helper-text">
+                Use a dedicated LAN password separate from any journal passphrase. Changing it immediately invalidates every active phone session and signs out all phones.
+              </p>
+              <form class="lan-password-form" id="lan-password-form" novalidate>
+                <div class="edit-field">
+                  <label class="eyebrow" for="lan-new-password">New shared LAN password (8+ characters)</label>
+                  <input
+                    id="lan-new-password"
+                    name="password"
+                    type="password"
+                    autocomplete="new-password"
+                    minlength="8"
+                    required
+                  >
+                </div>
+                <div class="edit-form-actions">
+                  <button class="primary-button" id="lan-save-password-button" type="submit">
+                    Set LAN password
+                  </button>
+                  <button class="text-button" id="lan-revoke-sessions-button" type="button">
+                    Sign out all phones
+                  </button>
+                </div>
+                <p class="action-message" id="lan-password-message" role="status" aria-live="polite"></p>
+              </form>
+            </section>
+
+            <section class="lan-section" id="lan-cert-section" aria-labelledby="lan-cert-heading" hidden>
+              <h2 id="lan-cert-heading">Trust the local HTTPS certificate once</h2>
+              <p class="helper-text" id="lan-cert-summary"></p>
+              <div class="lan-cert-meta">
+                <a
+                  class="export-link"
+                  id="lan-cert-download-link"
+                  href="/lan/certificate"
+                  download="nightly-journal-lan.crt"
+                >
+                  Download local certificate (.crt)
+                </a>
+                <p class="lan-fingerprint-row" id="lan-cert-fingerprint-row" hidden>
+                  <span class="eyebrow">SHA-256 fingerprint</span>
+                  <code id="lan-cert-fingerprint"></code>
+                </p>
+              </div>
+              <div class="lan-steps-grid">
+                <div>
+                  <p class="eyebrow">iPhone / iPad (Safari)</p>
+                  <ol class="lan-steps-list" id="lan-ios-steps"></ol>
+                </div>
+                <div>
+                  <p class="eyebrow">Android (Chrome)</p>
+                  <ol class="lan-steps-list" id="lan-android-steps"></ol>
+                </div>
+              </div>
+            </section>
           </section>
         </div>
       </div>

@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 _STATUS_DEFAULTS: dict[int, tuple[str, str, bool]] = {
     400: ("BAD_REQUEST", "The request could not be understood.", False),
+    401: ("UNAUTHORIZED", "Authentication is required.", False),
+    403: ("FORBIDDEN", "This action is not allowed.", False),
     404: ("NOT_FOUND", "The requested resource was not found.", False),
     405: ("METHOD_NOT_ALLOWED", "This HTTP method is not allowed for this endpoint.", False),
     413: ("PAYLOAD_TOO_LARGE", "The request payload exceeds the maximum allowed size.", False),

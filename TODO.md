@@ -232,7 +232,7 @@ These define the end-state product; see the README roadmap for the product visio
 - [ ] Semantic search across entries using local embeddings (`nomic-embed-text` via llama.cpp), with an encrypted index — the point at which the in-memory index should be revisited
 - [ ] Opt-in Weekly Reviews for Monday–Sunday Journal Days: generate on first unlock after the week ends, catch up missed weeks, skip empty weeks, mark outdated when sources change, and allow regenerate/delete but not edit
 - [ ] Installable desktop app packaging
-- [ ] Optional LAN phone capture: off by default, HTTPS with a guided local certificate, shared LAN password, all-phone sign-out on password change, capture/review/save only, no offline capture or archive browsing
+- [x] Optional LAN phone capture: off by default, HTTPS with a guided local certificate, shared LAN password, all-phone sign-out on password change, capture/review/save only, no offline capture or archive browsing
 - [ ] Allow a phone to enter the separate journal passphrase only to unlock saving for its current recording session; never store it on the phone
 - [ ] Optional Prompts shown before recording and saved with the Entry as context, separate from the Transcript
 - [ ] Include Prompts and Weekly Reviews in JSON/Markdown exports; derive optional PDF or app-specific files locally from the same content

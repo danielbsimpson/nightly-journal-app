@@ -53,6 +53,17 @@ class Settings(BaseSettings):
     max_recording_upload_bytes: int = Field(default=MAX_RECORDING_UPLOAD_BYTES, ge=1)
     max_json_body_bytes: int = Field(default=MAX_JSON_BODY_BYTES, ge=1)
 
+    # ─── Optional LAN phone capture (ADR 0004) ───────────────────────────
+    # Off by default: when False, the server binds strictly to localhost.
+    lan_capture_enabled: bool = False
+    lan_capture_host: str = "0.0.0.0"
+    # Shared LAN password (separate from any journal passphrase).
+    lan_capture_password: str = ""
+    # Directory for the local TLS certificate and hashed LAN password state.
+    # Defaults to <journals_dir>/.lan when left blank.
+    lan_state_dir: str = ""
+    lan_session_ttl_seconds: int = Field(default=12 * 60 * 60, ge=60)
+
 
 @lru_cache
 def get_settings() -> Settings:

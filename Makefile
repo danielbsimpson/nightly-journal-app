@@ -9,14 +9,14 @@ PORT ?= 8000
 .PHONY: start backend frontend clean
 
 start:
-	$(PYTHON) -m uvicorn backend.main:app --host $(HOST) --port $(PORT)
+	$(PYTHON) -m backend.server
 
 backend:
-	$(PYTHON) -m uvicorn backend.main:app --reload --host $(HOST) --port $(PORT)
+	$(PYTHON) -m backend.server --reload
 
 frontend:
-	@echo "Serving the frontend and API together at http://$(HOST):$(PORT)"
-	$(PYTHON) -m uvicorn backend.main:app --reload --host $(HOST) --port $(PORT)
+	@echo "Serving the frontend and API together via backend.server"
+	$(PYTHON) -m backend.server --reload
 
 clean:
 	$(PYTHON) scripts/clean.py

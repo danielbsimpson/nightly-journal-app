@@ -30,16 +30,16 @@ try {
     }
 
     if ($Task -eq "frontend") {
-        Write-Host "Serving the frontend and API together at http://127.0.0.1:8000"
+        Write-Host "Serving the frontend and API together via backend.server"
     }
     elseif ($Task -eq "backend") {
-        Write-Host "Running the backend with reload at http://127.0.0.1:8000"
+        Write-Host "Running the backend with reload via backend.server"
     }
     else {
-        Write-Host "Starting the local app at http://127.0.0.1:8000"
+        Write-Host "Starting Nightly Journal via backend.server"
     }
 
-    $arguments = @("-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8000")
+    $arguments = @("-m", "backend.server")
     if ($Task -ne "start") {
         $arguments += "--reload"
     }

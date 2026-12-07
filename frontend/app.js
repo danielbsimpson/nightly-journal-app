@@ -109,6 +109,38 @@
   const deleteConfirmPanel = document.querySelector("#delete-confirm-panel");
   const confirmDeleteButton = document.querySelector("#confirm-delete-button");
   const cancelDeleteButton = document.querySelector("#cancel-delete-button");
+  const lanSettingsButton = document.querySelector("#lan-settings-button");
+  const phoneSignoutButton = document.querySelector("#phone-signout-button");
+  const privacyNoteText = document.querySelector("#privacy-note-text");
+  const phoneLoginView = document.querySelector("#phone-login-view");
+  const phoneLoginForm = document.querySelector("#phone-login-form");
+  const phonePasswordInput = document.querySelector("#phone-password-input");
+  const phoneLoginSubmit = document.querySelector("#phone-login-submit");
+  const phoneLoginMessage = document.querySelector("#phone-login-message");
+  const phoneCertSummary = document.querySelector("#phone-cert-summary");
+  const phoneCertFingerprintRow = document.querySelector("#phone-cert-fingerprint-row");
+  const phoneCertFingerprint = document.querySelector("#phone-cert-fingerprint");
+  const phoneIosSteps = document.querySelector("#phone-ios-steps");
+  const phoneAndroidSteps = document.querySelector("#phone-android-steps");
+  const phoneOfflineBanner = document.querySelector("#phone-offline-banner");
+  const lanSettingsView = document.querySelector("#lan-settings-view");
+  const lanBackButton = document.querySelector("#lan-back-button");
+  const lanStatusValue = document.querySelector("#lan-status-value");
+  const lanActiveSessions = document.querySelector("#lan-active-sessions");
+  const lanStatusNote = document.querySelector("#lan-status-note");
+  const lanUrlsBlock = document.querySelector("#lan-urls-block");
+  const lanUrlsList = document.querySelector("#lan-urls-list");
+  const lanPasswordForm = document.querySelector("#lan-password-form");
+  const lanNewPasswordInput = document.querySelector("#lan-new-password");
+  const lanSavePasswordButton = document.querySelector("#lan-save-password-button");
+  const lanRevokeSessionsButton = document.querySelector("#lan-revoke-sessions-button");
+  const lanPasswordMessage = document.querySelector("#lan-password-message");
+  const lanCertSection = document.querySelector("#lan-cert-section");
+  const lanCertSummary = document.querySelector("#lan-cert-summary");
+  const lanCertFingerprintRow = document.querySelector("#lan-cert-fingerprint-row");
+  const lanCertFingerprint = document.querySelector("#lan-cert-fingerprint");
+  const lanIosSteps = document.querySelector("#lan-ios-steps");
+  const lanAndroidSteps = document.querySelector("#lan-android-steps");
   const canvasContext = waveformCanvas.getContext("2d");
 
   let transcriptionReady = false;
@@ -147,6 +179,11 @@
   let reprocessingInProgress = false;
   let reprocessedDraft = null;
   let deletingInProgress = false;
+  let clientMode = "desktop";
+  let phoneAuthenticated = true;
+  let phoneOffline = false;
+  let lanPasswordBusy = false;
+  let phoneLoginBusy = false;
 
   // Hard ceiling matching the backend's 600-second limit. The browser stops
   // capture here; the backend's measured duration remains authoritative.
@@ -800,7 +837,15 @@
     resetDetailViewState();
     entryDetailView.hidden = true;
     insightsView.hidden = true;
+    lanSettingsView.hidden = true;
     insightsButton.setAttribute("aria-pressed", "false");
+    lanSettingsButton.setAttribute("aria-pressed", "false");
+    if (clientMode === "phone" && !phoneAuthenticated) {
+      recordView.hidden = true;
+      phoneLoginView.hidden = false;
+      return;
+    }
+    phoneLoginView.hidden = true;
     recordView.hidden = false;
     updateSidebarSelection();
     resizeWaveform();
@@ -1063,9 +1108,14 @@
   }
 
   function showInsightsView() {
+    if (clientMode === "phone") {
+      return;
+    }
     resetDetailViewState();
     recordView.hidden = true;
     entryDetailView.hidden = true;
+    lanSettingsView.hidden = true;
+    lanSettingsButton.setAttribute("aria-pressed", "false");
     insightsView.hidden = false;
     insightsButton.setAttribute("aria-pressed", "true");
     updateSidebarSelection();
@@ -1073,6 +1123,9 @@
   }
 
   async function openEntry(entryId) {
+    if (clientMode === "phone") {
+      return;
+    }
     const requestToken = ++detailRequestToken;
     selectedEntryId = entryId;
     currentDetailEntry = null;
@@ -1082,7 +1135,9 @@
     updateSidebarSelection();
     recordView.hidden = true;
     insightsView.hidden = true;
+    lanSettingsView.hidden = true;
     insightsButton.setAttribute("aria-pressed", "false");
+    lanSettingsButton.setAttribute("aria-pressed", "false");
     entryDetailView.hidden = false;
     detailBody.hidden = true;
     setStatusMessage(detailMessage, "Loading entry…");
@@ -1338,8 +1393,11 @@
     promptSelect.disabled = promptLocked;
     cyclePromptButton.disabled = promptLocked || availablePrompts.length < 2;
     dismissPromptButton.disabled = promptLocked;
+    const phoneBlocked = clientMode === "phone" && (!phoneAuthenticated || phoneOffline);
+    phoneOfflineBanner.hidden = !(clientMode === "phone" && phoneAuthenticated && phoneOffline);
     recordButton.disabled = !isRecording && (
-      !transcriptionReady
+      phoneBlocked
+      || !transcriptionReady
       || Boolean(recordingBlob)
       || (currentDraft !== null && !draftSaved)
       || processingInProgress
@@ -1348,21 +1406,25 @@
     );
     recordButton.setAttribute("aria-pressed", String(isRecording));
     recordButtonLabel.textContent = isRecording ? "Stop recording" : "Start recording";
-    transcribeButton.disabled = !recordingBlob
+    transcribeButton.disabled = phoneBlocked
+      || !recordingBlob
       || !transcriptionReady
       || isRecording
       || transcriptionInProgress
       || processingInProgress;
-    retakeButton.disabled = !recordingBlob
+    retakeButton.disabled = phoneBlocked
+      || !recordingBlob
       || !transcriptionReady
       || transcriptionInProgress
       || processingInProgress;
-    processButton.disabled = !transcriptText.value.trim()
+    processButton.disabled = phoneBlocked
+      || !transcriptText.value.trim()
       || !processingReady
       || transcriptionInProgress
       || processingInProgress
       || (currentDraft !== null && !draftSaved);
-    saveEntryButton.disabled = !currentDraft
+    saveEntryButton.disabled = phoneBlocked
+      || !currentDraft
       || draftSaved
       || savingInProgress
       || !Number.isFinite(audioDurationSeconds)
@@ -1579,7 +1641,8 @@
 
   async function startRecording() {
     if (
-      !transcriptionReady
+      (clientMode === "phone" && (!phoneAuthenticated || phoneOffline))
+      || !transcriptionReady
       || recordingBlob
       || processingInProgress
       || transcriptionInProgress
@@ -1718,6 +1781,9 @@
       });
 
       if (!response.ok) {
+        if (handleUnauthorizedPhoneResponse(response)) {
+          return;
+        }
         let errorPayload = null;
         try {
           errorPayload = await response.json();
@@ -1785,6 +1851,9 @@
       const result = await response.json();
 
       if (!response.ok) {
+        if (handleUnauthorizedPhoneResponse(response)) {
+          return;
+        }
         throw new Error(formatProcessingError(result, `Processing failed (HTTP ${response.status}).`));
       }
       if (!isValidDraft(result)) {
@@ -1836,6 +1905,9 @@
       }
 
       if (!response.ok) {
+        if (handleUnauthorizedPhoneResponse(response)) {
+          return;
+        }
         throw new Error(formatApiError(result, `Saving failed (HTTP ${response.status}).`));
       }
       if (!result || typeof result.id !== "string") {
@@ -1847,9 +1919,14 @@
       renderPromptPicker();
       draftEyebrow.textContent = "Saved entry";
       draftCommitActions.hidden = true;
-      draftMessage.textContent = "Entry saved to your journal.";
-      setProcessingMessage("Entry saved to your journal.");
-      await loadEntries();
+      const savedCopy = clientMode === "phone"
+        ? "Entry saved to your desktop journal."
+        : "Entry saved to your journal.";
+      draftMessage.textContent = savedCopy;
+      setProcessingMessage(savedCopy);
+      if (clientMode !== "phone") {
+        await loadEntries();
+      }
     } catch (error) {
       draftMessage.textContent = error.message || "Saving failed. Please try again.";
       draftMessage.dataset.error = "true";
@@ -1879,6 +1956,9 @@
   async function loadHealth() {
     try {
       const response = await fetch("/health", { headers: { Accept: "application/json" } });
+      if (handleUnauthorizedPhoneResponse(response)) {
+        return;
+      }
       if (!response.ok) {
         throw new Error(`Health check failed (HTTP ${response.status}).`);
       }
@@ -1985,10 +2065,334 @@
     }
   });
 
+  function renderInstructionSteps(listEl, steps) {
+    const fragment = document.createDocumentFragment();
+    for (const step of steps || []) {
+      const li = document.createElement("li");
+      li.textContent = step;
+      fragment.appendChild(li);
+    }
+    listEl.replaceChildren(fragment);
+  }
+
+  function renderTrustInstructions(instructions, targets) {
+    if (!instructions) {
+      return;
+    }
+    targets.summary.textContent = instructions.summary || "";
+    if (instructions.fingerprint_sha256) {
+      targets.fingerprint.textContent = instructions.fingerprint_sha256;
+      targets.fingerprintRow.hidden = false;
+    } else {
+      targets.fingerprint.textContent = "";
+      targets.fingerprintRow.hidden = true;
+    }
+    renderInstructionSteps(targets.iosSteps, instructions.ios);
+    renderInstructionSteps(targets.androidSteps, instructions.android);
+  }
+
+  function resetPhoneToLogin(message, isError = false) {
+    clearRecording();
+    phoneAuthenticated = false;
+    phoneSignoutButton.hidden = true;
+    recordView.hidden = true;
+    phoneLoginView.hidden = false;
+    phoneLoginMessage.textContent = message;
+    phoneLoginMessage.dataset.error = String(isError);
+    updateControls();
+  }
+
+  function handleUnauthorizedPhoneResponse(response) {
+    if (clientMode !== "phone" || response.status !== 401) {
+      return false;
+    }
+    resetPhoneToLogin(
+      "Your phone session was signed out. Enter the current LAN password to continue.",
+      true,
+    );
+    return true;
+  }
+
+  function syncPhoneConnectivity() {
+    if (clientMode !== "phone") {
+      phoneOffline = false;
+      return;
+    }
+    phoneOffline = navigator.onLine === false;
+    if (phoneOffline && mediaRecorder?.state === "recording") {
+      stopRecording();
+    }
+    updateControls();
+  }
+
+  async function loadLanStatus() {
+    try {
+      const response = await fetch("/lan/status", { headers: { Accept: "application/json" } });
+      if (!response.ok) {
+        throw new Error(`Could not load LAN capture status (HTTP ${response.status}).`);
+      }
+      const status = await response.json();
+      lanStatusValue.textContent = status.enabled
+        ? `Enabled (HTTPS on ${status.host}:${status.port})`
+        : `Disabled (localhost only · ${status.host}:${status.port})`;
+      lanActiveSessions.textContent = String(status.active_phone_sessions ?? 0);
+      lanRevokeSessionsButton.disabled = lanPasswordBusy || (status.active_phone_sessions ?? 0) === 0;
+      lanSavePasswordButton.textContent = status.password_configured
+        ? "Change LAN password"
+        : "Set LAN password";
+
+      if (status.enabled) {
+        lanStatusNote.textContent = status.password_configured
+          ? "Phone capture is active over HTTPS. Phones can only record, review a Draft, and save an Entry."
+          : "Phone capture is active over HTTPS. Set a shared LAN password below before signing in from a phone.";
+        if (Array.isArray(status.lan_urls) && status.lan_urls.length > 0) {
+          const fragment = document.createDocumentFragment();
+          for (const url of status.lan_urls) {
+            const li = document.createElement("li");
+            const code = document.createElement("code");
+            code.textContent = url;
+            li.appendChild(code);
+            fragment.appendChild(li);
+          }
+          lanUrlsList.replaceChildren(fragment);
+          lanUrlsBlock.hidden = false;
+        } else {
+          lanUrlsBlock.hidden = true;
+        }
+        if (status.trust_instructions) {
+          renderTrustInstructions(status.trust_instructions, {
+            summary: lanCertSummary,
+            fingerprint: lanCertFingerprint,
+            fingerprintRow: lanCertFingerprintRow,
+            iosSteps: lanIosSteps,
+            androidSteps: lanAndroidSteps,
+          });
+          lanCertSection.hidden = false;
+        } else {
+          lanCertSection.hidden = true;
+        }
+      } else {
+        lanStatusNote.textContent = "LAN phone capture is off by default and the server is bound strictly to localhost. To enable it, set LAN_CAPTURE_ENABLED=true in .env and restart the server.";
+        lanUrlsBlock.hidden = true;
+        lanCertSection.hidden = true;
+      }
+    } catch (error) {
+      lanStatusValue.textContent = "Unavailable";
+      lanStatusNote.textContent = error.message || "Could not load LAN capture status.";
+    }
+  }
+
+  function showLanSettingsView() {
+    if (clientMode === "phone") {
+      return;
+    }
+    resetDetailViewState();
+    recordView.hidden = true;
+    entryDetailView.hidden = true;
+    insightsView.hidden = true;
+    insightsButton.setAttribute("aria-pressed", "false");
+    lanSettingsView.hidden = false;
+    lanSettingsButton.setAttribute("aria-pressed", "true");
+    lanPasswordMessage.textContent = "";
+    lanPasswordMessage.dataset.error = "false";
+    updateSidebarSelection();
+    loadLanStatus();
+  }
+
+  async function submitLanPassword(event) {
+    event.preventDefault();
+    if (lanPasswordBusy) {
+      return;
+    }
+    const password = lanNewPasswordInput.value;
+    if (!password || password.length < 8) {
+      lanPasswordMessage.textContent = "LAN password must be at least 8 characters.";
+      lanPasswordMessage.dataset.error = "true";
+      return;
+    }
+    lanPasswordBusy = true;
+    lanSavePasswordButton.disabled = true;
+    lanRevokeSessionsButton.disabled = true;
+    lanPasswordMessage.textContent = "Updating LAN password…";
+    lanPasswordMessage.dataset.error = "false";
+    try {
+      const response = await fetch("/lan/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(formatApiError(result, `Could not update LAN password (HTTP ${response.status}).`));
+      }
+      lanNewPasswordInput.value = "";
+      const revoked = Number(result.revoked_sessions || 0);
+      lanPasswordMessage.textContent = revoked > 0
+        ? `LAN password updated. Signed out ${revoked} active phone ${revoked === 1 ? "session" : "sessions"}.`
+        : "LAN password updated.";
+      lanPasswordMessage.dataset.error = "false";
+    } catch (error) {
+      lanPasswordMessage.textContent = error.message || "Could not update LAN password.";
+      lanPasswordMessage.dataset.error = "true";
+    } finally {
+      lanPasswordBusy = false;
+      lanSavePasswordButton.disabled = false;
+      await loadLanStatus();
+    }
+  }
+
+  async function revokeAllPhoneSessions() {
+    if (lanPasswordBusy) {
+      return;
+    }
+    lanPasswordBusy = true;
+    lanRevokeSessionsButton.disabled = true;
+    try {
+      const response = await fetch("/lan/sessions/revoke", { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(formatApiError(result, `Could not sign out phones (HTTP ${response.status}).`));
+      }
+      const revoked = Number(result.revoked_sessions || 0);
+      lanPasswordMessage.textContent = revoked > 0
+        ? `Signed out ${revoked} active phone ${revoked === 1 ? "session" : "sessions"}.`
+        : "No active phone sessions to sign out.";
+      lanPasswordMessage.dataset.error = "false";
+    } catch (error) {
+      lanPasswordMessage.textContent = error.message || "Could not sign out phones.";
+      lanPasswordMessage.dataset.error = "true";
+    } finally {
+      lanPasswordBusy = false;
+      await loadLanStatus();
+    }
+  }
+
+  async function submitPhoneLogin(event) {
+    event.preventDefault();
+    if (phoneLoginBusy) {
+      return;
+    }
+    const password = phonePasswordInput.value;
+    if (!password) {
+      phoneLoginMessage.textContent = "Enter the shared LAN password.";
+      phoneLoginMessage.dataset.error = "true";
+      return;
+    }
+    phoneLoginBusy = true;
+    phoneLoginSubmit.disabled = true;
+    phoneLoginMessage.textContent = "Signing in…";
+    phoneLoginMessage.dataset.error = "false";
+    try {
+      const response = await fetch("/lan/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(formatApiError(result, `Sign-in failed (HTTP ${response.status}).`));
+      }
+      phonePasswordInput.value = "";
+      phoneAuthenticated = true;
+      phoneLoginMessage.textContent = "";
+      phoneLoginView.hidden = true;
+      phoneSignoutButton.hidden = false;
+      recordView.hidden = false;
+      syncPhoneConnectivity();
+      resizeWaveform();
+      await Promise.all([loadHealth(), loadPrompts()]);
+    } catch (error) {
+      phoneLoginMessage.textContent = error.message || "Sign-in failed.";
+      phoneLoginMessage.dataset.error = "true";
+    } finally {
+      phoneLoginBusy = false;
+      phoneLoginSubmit.disabled = false;
+    }
+  }
+
+  async function signOutPhone() {
+    try {
+      await fetch("/lan/logout", { method: "POST" });
+    } catch {
+      // Ignore network errors when signing out locally.
+    }
+    resetPhoneToLogin("Signed out.", false);
+  }
+
+  function isLoopbackLocation() {
+    const hostname = (window.location.hostname || "").toLowerCase();
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
+  }
+
+  async function initializeSession() {
+    try {
+      const response = await fetch("/lan/session", { headers: { Accept: "application/json" } });
+      if (response.ok) {
+        const session = await response.json();
+        if (session.client_mode === "phone") {
+          clientMode = "phone";
+          phoneAuthenticated = Boolean(session.authenticated);
+          document.body.dataset.clientMode = "phone";
+          privacyNoteText.textContent = "LAN phone capture · Archive hidden";
+          if (session.trust_instructions) {
+            renderTrustInstructions(session.trust_instructions, {
+              summary: phoneCertSummary,
+              fingerprint: phoneCertFingerprint,
+              fingerprintRow: phoneCertFingerprintRow,
+              iosSteps: phoneIosSteps,
+              androidSteps: phoneAndroidSteps,
+            });
+          }
+          if (!phoneAuthenticated) {
+            recordView.hidden = true;
+            phoneLoginView.hidden = false;
+            phoneSignoutButton.hidden = true;
+            if (!session.password_configured) {
+              phoneLoginMessage.textContent = "Set a shared LAN password on the desktop before signing in.";
+              phoneLoginMessage.dataset.error = "true";
+            }
+            updateControls();
+            return;
+          }
+          phoneLoginView.hidden = true;
+          phoneSignoutButton.hidden = false;
+          recordView.hidden = false;
+          syncPhoneConnectivity();
+          resizeWaveform();
+          await Promise.all([loadHealth(), loadPrompts()]);
+          return;
+        }
+      }
+    } catch {
+      if (!isLoopbackLocation()) {
+        clientMode = "phone";
+        document.body.dataset.clientMode = "phone";
+        privacyNoteText.textContent = "LAN phone capture · Archive hidden";
+        resetPhoneToLogin(
+          "Could not reach your desktop journal over the local network. Offline capture is not supported.",
+          true,
+        );
+        return;
+      }
+    }
+
+    clientMode = "desktop";
+    phoneAuthenticated = true;
+    document.body.dataset.clientMode = "desktop";
+    await Promise.all([loadHealth(), loadEntries(), loadPrompts()]);
+  }
+
+  lanSettingsButton.addEventListener("click", showLanSettingsView);
+  lanBackButton.addEventListener("click", showRecordView);
+  lanPasswordForm.addEventListener("submit", submitLanPassword);
+  lanRevokeSessionsButton.addEventListener("click", revokeAllPhoneSessions);
+  phoneLoginForm.addEventListener("submit", submitPhoneLogin);
+  phoneSignoutButton.addEventListener("click", signOutPhone);
+  window.addEventListener("online", syncPhoneConnectivity);
+  window.addEventListener("offline", syncPhoneConnectivity);
+
   resizeWaveform();
   renderPromptPicker();
   updateControls();
-  loadHealth();
-  loadEntries();
-  loadPrompts();
+  initializeSession();
 })();

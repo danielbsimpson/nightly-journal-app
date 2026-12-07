@@ -27,7 +27,7 @@ from typing import Annotated
 from uuid import UUID
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -58,6 +58,17 @@ from backend.journal import (
     load_entry,
     save_entry,
     update_entry,
+)
+from backend.lan import (
+    LAN_SESSION_COOKIE_NAME,
+    MAX_LAN_PASSWORD_LENGTH,
+    MIN_LAN_PASSWORD_LENGTH,
+    LanAuthManager,
+    LanPhoneAccessMiddleware,
+    certificate_trust_instructions,
+    is_loopback_host,
+    lan_state_directory,
+    resolve_server_config,
 )
 from backend.llm import (
     LLMUnavailableError,
@@ -125,6 +136,32 @@ class ProcessRequest(BaseModel):
     @classmethod
     def _validate_prompt(cls, value: str | None) -> str | None:
         return validate_optional_prompt(value)
+
+
+class LanLoginRequest(BaseModel):
+    """Body of ``POST /lan/login``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=1, max_length=MAX_LAN_PASSWORD_LENGTH)
+
+
+class LanPasswordUpdateRequest(BaseModel):
+    """Body of ``POST /lan/password`` (desktop-only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(
+        min_length=MIN_LAN_PASSWORD_LENGTH,
+        max_length=MAX_LAN_PASSWORD_LENGTH,
+    )
+
+    @field_validator("password")
+    @classmethod
+    def _password_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 _SAFE_RECORDING_SUFFIX = re.compile(r"\.[a-z0-9]{1,10}")
@@ -202,16 +239,178 @@ def create_app(
     settings = settings or get_settings()
     app = FastAPI(title="Voice Journal", lifespan=_lifespan)
     register_error_handlers(app)
+    lan_auth = LanAuthManager(
+        lan_state_directory(settings),
+        initial_password=settings.lan_capture_password,
+        session_ttl_seconds=settings.lan_session_ttl_seconds,
+    )
+    lan_bind = resolve_server_config(settings)
     app.add_middleware(
         BodySizeLimitMiddleware,
         max_json_body_bytes=settings.max_json_body_bytes,
         max_recording_upload_bytes=settings.max_recording_upload_bytes,
     )
+    app.add_middleware(
+        LanPhoneAccessMiddleware,
+        lan_enabled=settings.lan_capture_enabled,
+        auth_manager=lan_auth,
+    )
     app.state.settings = settings
+    app.state.lan_auth = lan_auth
+    app.state.lan_bind = lan_bind
     app.state.transcriber = None
     app.state.transcriber_loader = transcriber_loader
     app.state.llm_transport = llm_transport
     app.state.entry_index = EntryIndex()
+
+    def _is_desktop_request(request: Request) -> bool:
+        client_host = request.client.host if request.client else None
+        return is_loopback_host(client_host)
+
+    def _require_desktop(request: Request) -> None:
+        if not _is_desktop_request(request):
+            raise HTTPException(
+                status_code=403,
+                detail="This endpoint is only available on the desktop.",
+            )
+
+    @app.get("/lan/session")
+    def get_lan_session(request: Request) -> dict:
+        is_desktop = _is_desktop_request(request)
+        bind = app.state.lan_bind
+        if is_desktop:
+            return {
+                "client_mode": "desktop",
+                "lan_enabled": app.state.settings.lan_capture_enabled,
+                "authenticated": True,
+                "password_configured": app.state.lan_auth.is_password_configured(),
+                "cert_fingerprint_sha256": bind.cert_fingerprint_sha256,
+            }
+        token = request.cookies.get(LAN_SESSION_COOKIE_NAME)
+        authenticated = app.state.lan_auth.validate_session(token)
+        return {
+            "client_mode": "phone",
+            "lan_enabled": app.state.settings.lan_capture_enabled,
+            "authenticated": authenticated,
+            "password_configured": app.state.lan_auth.is_password_configured(),
+            "cert_fingerprint_sha256": bind.cert_fingerprint_sha256,
+            "trust_instructions": certificate_trust_instructions(
+                lan_urls=bind.lan_urls,
+                fingerprint_sha256=bind.cert_fingerprint_sha256,
+                port=bind.port,
+            ),
+        }
+
+    @app.get("/lan/status")
+    def get_lan_status(request: Request) -> dict:
+        _require_desktop(request)
+        bind = app.state.lan_bind
+        return {
+            "enabled": app.state.settings.lan_capture_enabled,
+            "host": bind.host,
+            "port": bind.port,
+            "use_https": bind.use_https,
+            "lan_urls": list(bind.lan_urls),
+            "cert_fingerprint_sha256": bind.cert_fingerprint_sha256,
+            "cert_download_url": "/lan/certificate" if bind.use_https else None,
+            "password_configured": app.state.lan_auth.is_password_configured(),
+            "active_phone_sessions": app.state.lan_auth.active_session_count(),
+            "trust_instructions": (
+                certificate_trust_instructions(
+                    lan_urls=bind.lan_urls,
+                    fingerprint_sha256=bind.cert_fingerprint_sha256,
+                    port=bind.port,
+                )
+                if bind.use_https
+                else None
+            ),
+        }
+
+    @app.get("/lan/certificate")
+    def download_lan_certificate() -> Response:
+        bind = app.state.lan_bind
+        if not app.state.settings.lan_capture_enabled or not bind.ssl_certfile:
+            raise HTTPException(
+                status_code=404,
+                detail="LAN phone capture is disabled; no local certificate is active.",
+            )
+        cert_bytes = Path(bind.ssl_certfile).read_bytes()
+        return _attachment_response(
+            cert_bytes,
+            "application/x-x509-ca-cert",
+            "nightly-journal-lan.crt",
+        )
+
+    @app.post("/lan/login")
+    def lan_login(request: Request, body: LanLoginRequest) -> JSONResponse:
+        if not app.state.settings.lan_capture_enabled:
+            return error_response(
+                403,
+                code="LAN_DISABLED",
+                message="LAN phone capture is disabled on this desktop.",
+                retryable=False,
+            )
+        if not app.state.lan_auth.is_password_configured():
+            return error_response(
+                503,
+                code="LAN_PASSWORD_NOT_SET",
+                message="Set a shared LAN password on the desktop before signing in from a phone.",
+                retryable=False,
+            )
+        token = app.state.lan_auth.create_session(body.password)
+        if token is None:
+            return error_response(
+                401,
+                code="INVALID_CREDENTIALS",
+                message="The LAN password is incorrect.",
+                retryable=False,
+            )
+        response = JSONResponse(status_code=200, content={"authenticated": True})
+        response.set_cookie(
+            key=LAN_SESSION_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="strict",
+            max_age=app.state.settings.lan_session_ttl_seconds,
+            path="/",
+        )
+        return response
+
+    @app.post("/lan/logout")
+    def lan_logout(request: Request) -> JSONResponse:
+        token = request.cookies.get(LAN_SESSION_COOKIE_NAME)
+        app.state.lan_auth.revoke_session(token)
+        response = JSONResponse(status_code=200, content={"authenticated": False})
+        response.delete_cookie(
+            key=LAN_SESSION_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="strict",
+        )
+        return response
+
+    @app.post("/lan/password")
+    def update_lan_password(
+        request: Request,
+        body: LanPasswordUpdateRequest,
+    ) -> dict:
+        _require_desktop(request)
+        try:
+            revoked = app.state.lan_auth.set_password(body.password)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return {
+            "password_configured": True,
+            "revoked_sessions": revoked,
+        }
+
+    @app.post("/lan/sessions/revoke")
+    def revoke_lan_sessions(request: Request) -> dict:
+        _require_desktop(request)
+        revoked = app.state.lan_auth.revoke_all_sessions()
+        return {"revoked_sessions": revoked}
 
     @app.get("/health")
     def health() -> dict:
