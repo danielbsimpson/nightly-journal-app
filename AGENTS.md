@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues for danielbsimpson/nightly-journal-app (via `gh`). See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues for danielbsimpson/nightly-journal-app. Prefer the `github` MCP server over `gh` (use `gh` only when an operation is unavailable via MCP). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

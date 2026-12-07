@@ -1,8 +1,8 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
+Issues and specs for this repo (`danielbsimpson/nightly-journal-app`) live as GitHub issues. Prefer the `github` MCP server (`list_issues`, `issue_read`, `issue_write`, `add_issue_comment`, `sub_issue_write`, `list_pull_requests`, `pull_request_read`) for all supported operations; fall back to the `gh` CLI only when an operation is unavailable via MCP (such as native issue-blocking dependencies via `gh api`).
 
-## Conventions
+## Conventions (`gh` fallback)
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
 - **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments`.
