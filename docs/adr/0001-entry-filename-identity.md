@@ -9,4 +9,4 @@ Entries are stored as one JSON file each, and we want the folder to stay browsab
 
 ## Consequences
 
-The slug is a snapshot of the Title at the moment the Entry was saved. Editing an Entry's Title deliberately does **not** rename its file, so filenames may drift from Titles over time. The UUID inside the file remains authoritative; the filename is a convenience.
+The slug is a snapshot of the Title at the moment the Entry was saved. Editing an Entry's Title deliberately does **not** rename its file, so filenames may drift from Titles over time. The UUID inside the file remains authoritative; the filename is a convenience. When opt-in passphrase encryption is enabled (ADR-0005), encrypted Entry files omit the Title slug (`YYYY-MM-DD_<short-id>.enc`) so Titles are not leaked on disk.
