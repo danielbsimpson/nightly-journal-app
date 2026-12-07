@@ -1,0 +1,424 @@
+/**
+ * Mobile-viewport headless browser (CDP) acceptance test for the embedded iOS PWA.
+ *
+ * Spawns the real compiled Rust `nightly-journal-server` binary against an isolated
+ * temporary journals directory, connects headless Chrome/Edge via Chrome DevTools
+ * Protocol at an iPhone viewport (390x844), and verifies:
+ *  - iOS PWA manifest, Apple meta tags, touch icons, and bottom tab bar
+ *  - Archive browsing grouped by Journal Day (respecting DAY_BOUNDARY_HOUR)
+ *  - Searching and filtering by text, Mood, and Tag
+ *  - Viewing an Entry and editing derived fields while keeping Transcript immutable
+ *    and preserving the ADR-0001 filename on disk
+ *  - Deleting an Entry (moved to .trash)
+ *  - "Laptop offline" banner with zero browser storage persistence when server stops
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SERVER_DIR = path.resolve(__dirname, "..");
+
+function findBrowser() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function findServerBinary() {
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const binPath = path.join(SERVER_DIR, "target", "debug", `nightly-journal-server${ext}`);
+  if (!fs.existsSync(binPath)) {
+    throw new Error(
+      `Compiled Rust binary not found at ${binPath}. Run 'cargo build --manifest-path server/Cargo.toml' first.`
+    );
+  }
+  return binPath;
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+    server.on("error", reject);
+  });
+}
+
+async function waitForHttp(url, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return res;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+class CDPClient {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.nextId = 0;
+    this.pending = new Map();
+  }
+
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener("open", resolve, { once: true });
+      this.ws.addEventListener("error", reject, { once: true });
+    });
+    this.ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) {
+          reject(new Error(`CDP error: ${JSON.stringify(msg.error)}`));
+        } else {
+          resolve(msg.result);
+        }
+      }
+    });
+    await this.send("Page.enable");
+    await this.send("Runtime.enable");
+  }
+
+  send(method, params = {}) {
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expression) {
+    const result = await this.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (result.exceptionDetails) {
+      throw new Error(
+        `Browser JS exception: ${JSON.stringify(result.exceptionDetails)}`
+      );
+    }
+    return result.result?.value;
+  }
+
+  async waitFor(expression, timeoutMs = 10000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const val = await this.eval(expression);
+      if (val) return val;
+      await new Promise((r) => setTimeout(r, 75));
+    }
+    throw new Error(`Timed out waiting for condition: ${expression}`);
+  }
+
+  close() {
+    if (this.ws) {
+      this.ws.close();
+    }
+  }
+}
+
+function writeEntryFixture(journalsDir, { createdAt, title, summary, mood, tags, actionItems, transcript }) {
+  const id = crypto.randomUUID();
+  const shortId = id.slice(0, 8);
+  const utcDate = createdAt.toISOString().slice(0, 10);
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "entry";
+  const filename = `${utcDate}_${slug}_${shortId}.json`;
+  const payload = {
+    id,
+    created_at: createdAt.toISOString(),
+    edited_at: null,
+    title,
+    summary,
+    mood,
+    tags,
+    action_items: actionItems || [],
+    raw_transcript: transcript,
+    audio_duration_seconds: 28.5,
+    prompt: "What moment from today is still lingering with you?",
+  };
+  fs.writeFileSync(
+    path.join(journalsDir, filename),
+    JSON.stringify(payload, null, 2) + "\n",
+    "utf8"
+  );
+  return { id, filename };
+}
+
+test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offline state", async (t) => {
+  const browserPath = findBrowser();
+  if (!browserPath) {
+    t.skip("No Chrome/Edge browser found on this machine.");
+    return;
+  }
+
+  const serverBin = findServerBinary();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nightly-pwa-test-"));
+  const journalsDir = path.join(tempRoot, "journals");
+  const chromeProfileDir = path.join(tempRoot, "chrome-profile");
+  fs.mkdirSync(journalsDir, { recursive: true });
+  fs.mkdirSync(chromeProfileDir, { recursive: true });
+
+  // Local 2026-05-10 02:30 -> belongs to Journal Day 2026-05-09 under DAY_BOUNDARY_HOUR=4
+  const lateNightLocal = new Date(2026, 4, 10, 2, 30, 0);
+  const eveningLocal = new Date(2026, 4, 10, 21, 15, 0);
+  const earlierLocal = new Date(2026, 4, 8, 22, 0, 0);
+
+  const entryLate = writeEntryFixture(journalsDir, {
+    createdAt: lateNightLocal,
+    title: "Late Night Stroll",
+    summary: "Walked under the streetlights after midnight and felt calm.",
+    mood: "reflective",
+    tags: ["walk", "night", "calm"],
+    actionItems: ["Sleep earlier tomorrow"],
+    transcript: "Verbatim late night transcript that must remain immutable.",
+  });
+
+  const entryWork = writeEntryFixture(journalsDir, {
+    createdAt: eveningLocal,
+    title: "Release Deadline Prep",
+    summary: "Finished the final checklist for the sprint release.",
+    mood: "anxious",
+    tags: ["work", "release", "focus"],
+    actionItems: ["Review deploy logs"],
+    transcript: "Busy day wrapping up the release.",
+  });
+
+  writeEntryFixture(journalsDir, {
+    createdAt: earlierLocal,
+    title: "Quiet Morning Coffee",
+    summary: "Enjoyed a slow cup of coffee on the porch.",
+    mood: "grateful",
+    tags: ["coffee", "walk", "morning"],
+    actionItems: [],
+    transcript: "Simple peaceful morning.",
+  });
+
+  const serverPort = await getFreePort();
+  const cdpPort = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${serverPort}`;
+
+  let serverProc = spawn(serverBin, [], {
+    env: {
+      ...process.env,
+      JOURNALS_DIR: journalsDir,
+      BACKEND_HOST: "127.0.0.1",
+      BACKEND_PORT: String(serverPort),
+      DAY_BOUNDARY_HOUR: "4",
+    },
+    stdio: "ignore",
+  });
+
+  let chromeProc = null;
+  let cdp = null;
+
+  try {
+    await waitForHttp(`${baseUrl}/health`);
+
+    chromeProc = spawn(
+      browserPath,
+      [
+        "--headless=new",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${chromeProfileDir}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "about:blank",
+      ],
+      { stdio: "ignore" }
+    );
+
+    const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
+    const targets = await targetsRes.json();
+    const pageTarget = targets.find((item) => item.type === "page");
+    assert.ok(pageTarget?.webSocketDebuggerUrl, "Expected a CDP page target");
+
+    cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    // Emulate iPhone 14 mobile viewport (390x844)
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+
+    await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+
+    // Wait for Entries to load into the archive list
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+
+    // 1. Verify iOS PWA meta tags, manifest link, touch icon, and bottom tab bar
+    const pwaMeta = await cdp.eval(`(() => ({
+      capable: document.querySelector('meta[name="apple-mobile-web-app-capable"]')?.content,
+      viewport: document.querySelector('meta[name="viewport"]')?.content,
+      manifest: document.querySelector('link[rel="manifest"]')?.getAttribute('href'),
+      touchIcon: document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href'),
+      tabCount: document.querySelectorAll('.bottom-tab-bar .tab-btn').length,
+      offlineHidden: document.getElementById('offline-banner').hidden,
+    }))()`);
+    assert.equal(pwaMeta.capable, "yes");
+    assert.ok(pwaMeta.viewport.includes("viewport-fit=cover"));
+    assert.equal(pwaMeta.manifest, "/manifest.json");
+    assert.equal(pwaMeta.touchIcon, "/icons/apple-touch-icon.png");
+    assert.equal(pwaMeta.tabCount, 4);
+    assert.equal(pwaMeta.offlineHidden, true);
+
+    // 2. Verify Journal Day grouping respects DAY_BOUNDARY_HOUR=4
+    const dayGroups = await cdp.eval(`
+      Array.from(document.querySelectorAll('.day-group')).map(g => ({
+        day: g.dataset.journalDay,
+        titles: Array.from(g.querySelectorAll('.entry-card-title')).map(el => el.textContent)
+      }))
+    `);
+    assert.deepEqual(dayGroups, [
+      { day: "2026-05-10", titles: ["Release Deadline Prep"] },
+      { day: "2026-05-09", titles: ["Late Night Stroll"] },
+      { day: "2026-05-08", titles: ["Quiet Morning Coffee"] },
+    ]);
+
+    // 3. Search by text, Mood, and Tag
+    await cdp.eval(`(() => {
+      const input = document.getElementById('search-input');
+      input.value = 'streetlights';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 1");
+    assert.equal(
+      await cdp.eval("document.querySelector('.entry-card-title').textContent"),
+      "Late Night Stroll"
+    );
+
+    await cdp.eval("document.getElementById('clear-filters-btn').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+
+    await cdp.eval("document.querySelector('[data-mood=\"anxious\"]').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 1");
+    assert.equal(
+      await cdp.eval("document.querySelector('.entry-card-title').textContent"),
+      "Release Deadline Prep"
+    );
+
+    await cdp.eval("document.getElementById('clear-filters-btn').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+
+    await cdp.eval("document.querySelector('[data-tag=\"walk\"]').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 2");
+
+    await cdp.eval("document.getElementById('clear-filters-btn').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+
+    // 4. Open Entry detail, verify immutable Transcript, edit derived fields
+    await cdp.eval(`document.querySelector('[data-entry-id="${entryLate.id}"]').click()`);
+    await cdp.waitFor("!document.getElementById('entry-detail-view').hidden");
+    assert.equal(
+      await cdp.eval("document.getElementById('detail-transcript').textContent"),
+      "Verbatim late night transcript that must remain immutable."
+    );
+
+    await cdp.eval("document.getElementById('detail-edit-btn').click()");
+    await cdp.waitFor("!document.getElementById('detail-edit-form').hidden");
+
+    await cdp.eval(`(() => {
+      document.getElementById('edit-title').value = 'Renamed Midnight Walk';
+      document.getElementById('edit-mood').value = 'hopeful';
+      document.getElementById('edit-tags').value = 'walk, night, clarity';
+      document.getElementById('edit-summary').value = 'Updated calm reflection after midnight.';
+      document.getElementById('edit-action-items').value = 'Go to bed by 11pm';
+      document.getElementById('save-edit-btn').click();
+    })()`);
+
+    await cdp.waitFor(
+      "!document.getElementById('detail-read-mode').hidden && document.getElementById('detail-title').textContent === 'Renamed Midnight Walk'"
+    );
+    assert.equal(
+      await cdp.eval("document.getElementById('detail-transcript').textContent"),
+      "Verbatim late night transcript that must remain immutable."
+    );
+    assert.equal(
+      await cdp.eval("document.getElementById('detail-edited').hidden"),
+      false
+    );
+    // ADR-0001: original filename must still exist unchanged on disk
+    assert.ok(fs.existsSync(path.join(journalsDir, entryLate.filename)));
+
+    // 5. Delete an Entry via the UI and verify it moves to .trash
+    await cdp.eval("document.getElementById('detail-back-btn').click()");
+    await cdp.waitFor("!document.getElementById('archive-view').hidden");
+
+    await cdp.eval(`document.querySelector('[data-entry-id="${entryWork.id}"]').click()`);
+    await cdp.waitFor("!document.getElementById('entry-detail-view').hidden");
+    await cdp.eval("document.getElementById('detail-delete-btn').click()");
+    await cdp.waitFor("!document.getElementById('delete-confirm-bar').hidden");
+    await cdp.eval("document.getElementById('confirm-delete-btn').click()");
+
+    await cdp.waitFor(
+      "!document.getElementById('archive-view').hidden && document.querySelectorAll('.entry-card').length === 2"
+    );
+    assert.ok(!fs.existsSync(path.join(journalsDir, entryWork.filename)));
+    assert.ok(fs.existsSync(path.join(journalsDir, ".trash", entryWork.filename)));
+
+    // 6. Stop the Rust server and verify "Laptop offline" banner & zero browser storage
+    serverProc.kill();
+    serverProc = null;
+    await new Promise((r) => setTimeout(r, 250));
+
+    // Trigger a normal visible user interaction (tapping a Mood filter chip)
+    await cdp.eval("document.querySelector('[data-mood=\"hopeful\"]').click()");
+    await cdp.waitFor("!document.getElementById('offline-banner').hidden");
+
+    const offlineState = await cdp.eval(`(async () => ({
+      bannerText: document.getElementById('offline-banner').textContent,
+      localStorageKeys: localStorage.length,
+      sessionStorageKeys: sessionStorage.length,
+      indexedDbCount: indexedDB.databases ? (await indexedDB.databases()).length : 0,
+      cacheCount: 'caches' in window ? (await caches.keys()).length : 0,
+    }))()`);
+    assert.ok(offlineState.bannerText.includes("Laptop offline"));
+    assert.equal(offlineState.localStorageKeys, 0);
+    assert.equal(offlineState.sessionStorageKeys, 0);
+    assert.equal(offlineState.indexedDbCount, 0);
+    assert.equal(offlineState.cacheCount, 0);
+  } finally {
+    if (cdp) cdp.close();
+    if (chromeProc) chromeProc.kill();
+    if (serverProc) serverProc.kill();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

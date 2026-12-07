@@ -1,0 +1,415 @@
+//! Domain models matching the Voice Journal plaintext Entry JSON schema.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::config::MAX_RECORDING_SECONDS;
+use crate::errors::FieldError;
+
+pub const MAX_TITLE_CHARS: usize = 300;
+pub const MAX_SUMMARY_CHARS: usize = 20_000;
+pub const MAX_TRANSCRIPT_CHARS: usize = 100_000;
+pub const MAX_PROMPT_CHARS: usize = 500;
+pub const MAX_TAG_CHARS: usize = 64;
+pub const MAX_ACTION_ITEMS: usize = 50;
+pub const MAX_ACTION_ITEM_CHARS: usize = 500;
+pub const MAX_QUERY_CHARS: usize = 200;
+
+/// Fixed, closed emotional tone vocabulary matching `GLOSSARY.md` and Python `Mood`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mood {
+    Grateful,
+    Excited,
+    Hopeful,
+    Reflective,
+    Neutral,
+    Anxious,
+    Frustrated,
+    Sad,
+}
+
+impl Mood {
+    pub fn valence(self) -> i8 {
+        match self {
+            Mood::Grateful | Mood::Excited | Mood::Hopeful => 1,
+            Mood::Reflective | Mood::Neutral => 0,
+            Mood::Anxious | Mood::Frustrated | Mood::Sad => -1,
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "grateful" => Some(Self::Grateful),
+            "excited" => Some(Self::Excited),
+            "hopeful" => Some(Self::Hopeful),
+            "reflective" => Some(Self::Reflective),
+            "neutral" => Some(Self::Neutral),
+            "anxious" => Some(Self::Anxious),
+            "frustrated" => Some(Self::Frustrated),
+            "sad" => Some(Self::Sad),
+            _ => None,
+        }
+    }
+}
+
+pub fn normalize_tags(tags: &[String], errors: &mut Vec<FieldError>) -> Vec<String> {
+    if tags.len() < 3 {
+        errors.push(FieldError::new("tags", "Must contain at least 3 item(s)."));
+    } else if tags.len() > 5 {
+        errors.push(FieldError::new("tags", "Must contain at most 5 item(s)."));
+    }
+
+    let mut cleaned = Vec::with_capacity(tags.len());
+    for tag in tags {
+        let stripped = tag.trim().to_lowercase();
+        if stripped.is_empty() {
+            errors.push(FieldError::new("tags", "Tags must not be blank."));
+        } else if stripped.chars().count() > MAX_TAG_CHARS {
+            errors.push(FieldError::new(
+                "tags",
+                format!("Each tag must be at most {MAX_TAG_CHARS} characters."),
+            ));
+        } else {
+            cleaned.push(stripped);
+        }
+    }
+    cleaned
+}
+
+pub fn validate_action_items(items: &[String], errors: &mut Vec<FieldError>) -> Vec<String> {
+    if items.len() > MAX_ACTION_ITEMS {
+        errors.push(FieldError::new(
+            "action_items",
+            format!("Must contain at most {MAX_ACTION_ITEMS} item(s)."),
+        ));
+    }
+
+    let mut cleaned = Vec::with_capacity(items.len());
+    for item in items {
+        let stripped = item.trim().to_string();
+        if stripped.is_empty() {
+            errors.push(FieldError::new(
+                "action_items",
+                "Action items must not be blank.",
+            ));
+        } else if stripped.chars().count() > MAX_ACTION_ITEM_CHARS {
+            errors.push(FieldError::new(
+                "action_items",
+                format!("Each action item must be at most {MAX_ACTION_ITEM_CHARS} characters."),
+            ));
+        } else {
+            cleaned.push(stripped);
+        }
+    }
+    cleaned
+}
+
+pub fn validate_optional_prompt(
+    value: Option<&str>,
+    errors: &mut Vec<FieldError>,
+) -> Option<String> {
+    let raw = value?;
+    let stripped = raw.trim().to_string();
+    if stripped.is_empty() {
+        errors.push(FieldError::new("prompt", "Prompt must not be blank."));
+        return None;
+    }
+    if stripped.chars().count() > MAX_PROMPT_CHARS {
+        errors.push(FieldError::new(
+            "prompt",
+            format!("Must be at most {MAX_PROMPT_CHARS} characters."),
+        ));
+        return None;
+    }
+    Some(stripped)
+}
+
+fn validate_non_blank_text(
+    field: &str,
+    value: &str,
+    max_chars: usize,
+    errors: &mut Vec<FieldError>,
+) {
+    if value.trim().is_empty() {
+        errors.push(FieldError::new(field, "Must not be blank."));
+    } else if value.chars().count() > max_chars {
+        errors.push(FieldError::new(
+            field,
+            format!("Must be at most {max_chars} characters."),
+        ));
+    }
+}
+
+/// Request body for `POST /entries`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryCreate {
+    pub title: String,
+    pub summary: String,
+    pub mood: Mood,
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub action_items: Vec<String>,
+    pub raw_transcript: String,
+    pub audio_duration_seconds: f64,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+impl EntryCreate {
+    pub fn into_entry(self, created_at: DateTime<Utc>) -> Result<Entry, Vec<FieldError>> {
+        let mut errors = Vec::new();
+        validate_non_blank_text("title", &self.title, MAX_TITLE_CHARS, &mut errors);
+        validate_non_blank_text("summary", &self.summary, MAX_SUMMARY_CHARS, &mut errors);
+        validate_non_blank_text(
+            "raw_transcript",
+            &self.raw_transcript,
+            MAX_TRANSCRIPT_CHARS,
+            &mut errors,
+        );
+
+        let tags = normalize_tags(&self.tags, &mut errors);
+        let action_items = validate_action_items(&self.action_items, &mut errors);
+        let prompt = validate_optional_prompt(self.prompt.as_deref(), &mut errors);
+
+        if !self.audio_duration_seconds.is_finite() || self.audio_duration_seconds <= 0.0 {
+            errors.push(FieldError::new(
+                "audio_duration_seconds",
+                "Must be greater than 0.",
+            ));
+        } else if self.audio_duration_seconds > MAX_RECORDING_SECONDS {
+            errors.push(FieldError::new(
+                "audio_duration_seconds",
+                format!("Must be at most {MAX_RECORDING_SECONDS}."),
+            ));
+        }
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok(Entry {
+            id: Uuid::new_v4(),
+            created_at,
+            edited_at: None,
+            title: self.title,
+            summary: self.summary,
+            mood: self.mood,
+            tags,
+            action_items,
+            raw_transcript: self.raw_transcript,
+            audio_duration_seconds: self.audio_duration_seconds,
+            prompt,
+        })
+    }
+}
+
+/// Saved plaintext Entry matching the Python JSON schema 1:1.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: Uuid,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub edited_at: Option<DateTime<Utc>>,
+    pub title: String,
+    pub summary: String,
+    pub mood: Mood,
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub action_items: Vec<String>,
+    pub raw_transcript: String,
+    pub audio_duration_seconds: f64,
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+impl Entry {
+    /// Validate and normalize an Entry loaded from disk to match Python's `Entry.model_validate_json`.
+    pub fn validate_and_normalize(mut self) -> Result<Self, Vec<FieldError>> {
+        let mut errors = Vec::new();
+        validate_non_blank_text("title", &self.title, MAX_TITLE_CHARS, &mut errors);
+        validate_non_blank_text("summary", &self.summary, MAX_SUMMARY_CHARS, &mut errors);
+        validate_non_blank_text(
+            "raw_transcript",
+            &self.raw_transcript,
+            MAX_TRANSCRIPT_CHARS,
+            &mut errors,
+        );
+        self.tags = normalize_tags(&self.tags, &mut errors);
+        self.action_items = validate_action_items(&self.action_items, &mut errors);
+        self.prompt = validate_optional_prompt(self.prompt.as_deref(), &mut errors);
+
+        if !self.audio_duration_seconds.is_finite() || self.audio_duration_seconds <= 0.0 {
+            errors.push(FieldError::new(
+                "audio_duration_seconds",
+                "Must be greater than 0.",
+            ));
+        } else if self.audio_duration_seconds > MAX_RECORDING_SECONDS {
+            errors.push(FieldError::new(
+                "audio_duration_seconds",
+                format!("Must be at most {MAX_RECORDING_SECONDS}."),
+            ));
+        }
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        Ok(self)
+    }
+}
+
+/// Request body for `PATCH /entries/{id}`.
+/// Immutable record fields (`raw_transcript`, `id`, `created_at`, `audio_duration_seconds`,
+/// `edited_at`, `prompt`) are forbidden via `deny_unknown_fields`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryUpdate {
+    #[serde(default, deserialize_with = "deserialize_explicit_field")]
+    pub title: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_explicit_field")]
+    pub summary: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_explicit_field")]
+    pub mood: Option<Option<Mood>>,
+    #[serde(default, deserialize_with = "deserialize_explicit_field")]
+    pub tags: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "deserialize_explicit_field")]
+    pub action_items: Option<Option<Vec<String>>>,
+}
+
+fn deserialize_explicit_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+#[derive(Debug)]
+pub struct ValidatedEntryUpdate {
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub mood: Option<Mood>,
+    pub tags: Option<Vec<String>>,
+    pub action_items: Option<Vec<String>>,
+}
+
+impl EntryUpdate {
+    pub fn validate(self) -> Result<ValidatedEntryUpdate, Vec<FieldError>> {
+        let mut errors = Vec::new();
+        let any_present = self.title.is_some()
+            || self.summary.is_some()
+            || self.mood.is_some()
+            || self.tags.is_some()
+            || self.action_items.is_some();
+
+        if !any_present {
+            errors.push(FieldError::new(
+                "request",
+                "At least one editable field must be provided.",
+            ));
+            return Err(errors);
+        }
+
+        let title = match self.title {
+            Some(Some(val)) => {
+                validate_non_blank_text("title", &val, MAX_TITLE_CHARS, &mut errors);
+                Some(val)
+            }
+            Some(None) => {
+                errors.push(FieldError::new("title", "Title must not be null."));
+                None
+            }
+            None => None,
+        };
+
+        let summary = match self.summary {
+            Some(Some(val)) => {
+                validate_non_blank_text("summary", &val, MAX_SUMMARY_CHARS, &mut errors);
+                Some(val)
+            }
+            Some(None) => {
+                errors.push(FieldError::new("summary", "Summary must not be null."));
+                None
+            }
+            None => None,
+        };
+
+        let mood = match self.mood {
+            Some(Some(val)) => Some(val),
+            Some(None) => {
+                errors.push(FieldError::new("mood", "Mood must not be null."));
+                None
+            }
+            None => None,
+        };
+
+        let tags = match self.tags {
+            Some(Some(val)) => Some(normalize_tags(&val, &mut errors)),
+            Some(None) => {
+                errors.push(FieldError::new("tags", "Tags must not be null."));
+                None
+            }
+            None => None,
+        };
+
+        let action_items = match self.action_items {
+            Some(Some(val)) => Some(validate_action_items(&val, &mut errors)),
+            Some(None) => {
+                errors.push(FieldError::new(
+                    "action_items",
+                    "Action items must not be null.",
+                ));
+                None
+            }
+            None => None,
+        };
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok(ValidatedEntryUpdate {
+            title,
+            summary,
+            mood,
+            tags,
+            action_items,
+        })
+    }
+}
+
+/// Lightweight Entry representation returned by `GET /entries`.
+#[derive(Debug, Clone, Serialize)]
+pub struct EntryMetadata {
+    pub id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub edited_at: Option<DateTime<Utc>>,
+    pub journal_day: NaiveDate,
+    pub title: String,
+    pub mood: Mood,
+    pub tags: Vec<String>,
+    pub audio_duration_seconds: f64,
+    pub valence: i8,
+}
+
+/// Full Entry returned by `GET /entries/{id}` and `PATCH /entries/{id}`.
+#[derive(Debug, Clone, Serialize)]
+pub struct EntryDetail {
+    #[serde(flatten)]
+    pub entry: Entry,
+    pub journal_day: NaiveDate,
+    pub valence: i8,
+}
+
+impl EntryDetail {
+    pub fn from_entry(entry: Entry, journal_day: NaiveDate) -> Self {
+        let valence = entry.mood.valence();
+        Self {
+            entry,
+            journal_day,
+            valence,
+        }
+    }
+}

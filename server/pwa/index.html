@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#111820">
+    <meta name="description" content="A private, local-first voice journal.">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Nightly Journal">
+    <link rel="manifest" href="/manifest.json">
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
+    <title>Nightly Journal</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div class="wordmark">
+          <span class="wordmark-mark" aria-hidden="true">n</span>
+          <span class="wordmark-text">nightly<span class="wordmark-light"> journal</span></span>
+        </div>
+        <div class="connection-pill" id="connection-pill" aria-live="polite">
+          <span class="status-dot" id="connection-dot" aria-hidden="true"></span>
+          <span id="connection-label">Connecting…</span>
+        </div>
+      </header>
+
+      <div class="offline-banner" id="offline-banner" role="alert" hidden>
+        <div class="offline-banner-copy">
+          <strong>Laptop offline</strong>
+          <p>Your laptop server is unreachable. Entries stay on your laptop and are not cached on this device.</p>
+        </div>
+        <button type="button" class="btn-secondary" id="offline-retry-btn">Retry</button>
+      </div>
+
+      <main class="app-main" id="app-main">
+        <!-- Entries Tab -->
+        <section class="tab-panel" id="panel-entries" data-tab-panel="entries" aria-label="Entries archive">
+          <div class="archive-view" id="archive-view">
+            <div class="section-header">
+              <h1>Entries</h1>
+              <button type="button" class="text-btn" id="clear-filters-btn" hidden>Clear filters</button>
+            </div>
+
+            <div class="search-controls">
+              <label class="visually-hidden" for="search-input">Search entries</label>
+              <input
+                id="search-input"
+                class="search-input"
+                type="search"
+                placeholder="Search titles & summaries…"
+                autocomplete="off"
+              >
+
+              <div class="filter-row" id="mood-filter-bar" role="group" aria-label="Filter by mood"></div>
+              <div class="filter-row" id="tag-filter-bar" role="group" aria-label="Filter by tag" hidden></div>
+            </div>
+
+            <p class="status-line" id="entries-status" role="status" aria-live="polite">Loading entries…</p>
+            <div class="entries-groups" id="entries-list" aria-label="Entries grouped by Journal Day"></div>
+          </div>
+
+          <!-- Entry Detail & Edit View -->
+          <article class="detail-view" id="entry-detail-view" hidden aria-label="Entry detail">
+            <div class="detail-topbar">
+              <button type="button" class="text-btn" id="detail-back-btn">← Back to Entries</button>
+              <div class="detail-actions" id="detail-read-actions">
+                <button type="button" class="btn-secondary" id="detail-edit-btn">Edit</button>
+                <button type="button" class="btn-danger-ghost" id="detail-delete-btn">Delete</button>
+              </div>
+            </div>
+
+            <div class="confirm-bar" id="delete-confirm-bar" role="alert" hidden>
+              <span>Move this Entry to trash?</span>
+              <div class="confirm-bar-actions">
+                <button type="button" class="btn-danger" id="confirm-delete-btn">Confirm delete</button>
+                <button type="button" class="btn-secondary" id="cancel-delete-btn">Cancel</button>
+              </div>
+            </div>
+
+            <p class="error-banner" id="detail-error" role="alert" hidden></p>
+
+            <!-- Read Mode -->
+            <div id="detail-read-mode">
+              <div class="detail-meta-row">
+                <span class="journal-day-chip" id="detail-journal-day"></span>
+                <span class="mood-pill" id="detail-mood"></span>
+                <span class="edited-badge" id="detail-edited" hidden>Edited</span>
+              </div>
+              <h2 class="detail-title" id="detail-title"></h2>
+              <p class="detail-prompt" id="detail-prompt" hidden></p>
+              <div class="tag-list" id="detail-tags"></div>
+              <section class="detail-section">
+                <h3>Summary</h3>
+                <p class="detail-summary" id="detail-summary"></p>
+              </section>
+              <section class="detail-section" id="detail-action-items-section" hidden>
+                <h3>Action Items</h3>
+                <ul class="action-items-list" id="detail-action-items"></ul>
+              </section>
+            </div>
+
+            <!-- Edit Mode (derived fields only; Transcript stays immutable) -->
+            <form id="detail-edit-form" class="edit-form" hidden>
+              <div class="field-group">
+                <label for="edit-title">Title</label>
+                <input id="edit-title" name="title" type="text" maxlength="300" required>
+              </div>
+              <div class="field-group">
+                <label for="edit-mood">Mood</label>
+                <select id="edit-mood" name="mood" required>
+                  <option value="grateful">Grateful</option>
+                  <option value="excited">Excited</option>
+                  <option value="hopeful">Hopeful</option>
+                  <option value="reflective">Reflective</option>
+                  <option value="neutral">Neutral</option>
+                  <option value="anxious">Anxious</option>
+                  <option value="frustrated">Frustrated</option>
+                  <option value="sad">Sad</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="edit-tags">Tags (3–5, comma-separated)</label>
+                <input id="edit-tags" name="tags" type="text" required>
+              </div>
+              <div class="field-group">
+                <label for="edit-summary">Summary</label>
+                <textarea id="edit-summary" name="summary" rows="5" required></textarea>
+              </div>
+              <div class="field-group">
+                <label for="edit-action-items">Action Items (one per line)</label>
+                <textarea id="edit-action-items" name="action_items" rows="3"></textarea>
+              </div>
+              <div class="edit-form-actions">
+                <button type="submit" class="btn-primary" id="save-edit-btn">Save changes</button>
+                <button type="button" class="btn-secondary" id="cancel-edit-btn">Cancel</button>
+              </div>
+            </form>
+
+            <!-- Immutable Verbatim Transcript -->
+            <details class="transcript-box" id="detail-transcript-details">
+              <summary>Verbatim Transcript (immutable)</summary>
+              <p class="transcript-text" id="detail-transcript"></p>
+            </details>
+          </article>
+        </section>
+
+        <!-- Record Tab -->
+        <section class="tab-panel" id="panel-record" data-tab-panel="record" hidden aria-label="Record">
+          <div class="section-header">
+            <h1>Record</h1>
+          </div>
+          <div class="card">
+            <p class="eyebrow">Optional Prompt</p>
+            <p class="prompt-preview" id="prompt-preview">Loading prompts…</p>
+            <button type="button" class="btn-secondary" id="next-prompt-btn">Another prompt</button>
+          </div>
+          <div class="card">
+            <p class="eyebrow">Voice Pipeline</p>
+            <p class="muted-copy" id="record-readiness-copy">
+              Managed Whisper and LLM sidecars will connect here in the next milestone. Recordings remain strictly transient and are never stored on your phone.
+            </p>
+          </div>
+        </section>
+
+        <!-- Insights Tab -->
+        <section class="tab-panel" id="panel-insights" data-tab-panel="insights" hidden aria-label="Insights">
+          <div class="section-header">
+            <h1>Insights</h1>
+          </div>
+          <div class="card">
+            <p class="eyebrow">Streaks &amp; Weekly Reviews</p>
+            <p class="muted-copy">
+              Streak tracking, Mood Valence trends, and Weekly Reviews will appear here once the analytics endpoints are enabled on the Rust server.
+            </p>
+          </div>
+        </section>
+
+        <!-- Settings Tab -->
+        <section class="tab-panel" id="panel-settings" data-tab-panel="settings" hidden aria-label="Settings">
+          <div class="section-header">
+            <h1>Settings</h1>
+          </div>
+          <div class="card">
+            <p class="eyebrow">Laptop Server Status</p>
+            <dl class="status-grid" id="health-status-grid">
+              <div><dt>Overall</dt><dd id="health-overall">—</dd></div>
+              <div><dt>Transcription</dt><dd id="health-transcription">—</dd></div>
+              <div><dt>LLM Processing</dt><dd id="health-processing">—</dd></div>
+            </dl>
+          </div>
+          <div class="card">
+            <p class="eyebrow">Privacy Guarantee</p>
+            <p class="muted-copy">
+              All Entries live strictly on your laptop. This PWA stores no Entries or Recordings in browser storage.
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <nav class="bottom-tab-bar" aria-label="Primary navigation">
+        <button type="button" class="tab-btn is-active" data-tab="entries" aria-current="page">
+          <span class="tab-icon" aria-hidden="true">☰</span>
+          <span class="tab-label">Entries</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="record">
+          <span class="tab-icon" aria-hidden="true">●</span>
+          <span class="tab-label">Record</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="insights">
+          <span class="tab-icon" aria-hidden="true">∿</span>
+          <span class="tab-label">Insights</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="settings">
+          <span class="tab-icon" aria-hidden="true">⚙</span>
+          <span class="tab-label">Settings</span>
+        </button>
+      </nav>
+    </div>
+  </body>
+</html>
