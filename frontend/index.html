@@ -22,6 +22,14 @@
         <div class="header-actions">
           <button
             class="text-button header-nav-button"
+            id="weekly-reviews-button"
+            type="button"
+            aria-pressed="false"
+          >
+            Weekly reviews
+          </button>
+          <button
+            class="text-button header-nav-button"
             id="lan-settings-button"
             type="button"
             aria-pressed="false"
@@ -581,6 +589,51 @@
                 <ol class="frequent-tags-list" id="insights-tags-list"></ol>
               </section>
             </div>
+          </section>
+
+          <section
+            class="journal-card weekly-reviews-card"
+            id="weekly-reviews-view"
+            aria-labelledby="weekly-reviews-title"
+            hidden
+          >
+            <div class="card-topline">
+              <p class="eyebrow">Opt-in model interpretations</p>
+              <button class="text-button" id="weekly-reviews-back-button" type="button">
+                Back to record
+              </button>
+            </div>
+
+            <h1 id="weekly-reviews-title">Weekly Reviews</h1>
+            <p class="intro">
+              Optional model interpretations spanning Monday&ndash;Sunday Journal Days. Weekly Reviews are stored separately from your Entries, cannot be edited directly, and never count toward a Streak.
+            </p>
+
+            <div class="weekly-reviews-optin-panel" id="weekly-reviews-optin-panel">
+              <label class="weekly-reviews-toggle-label" for="weekly-reviews-toggle">
+                <input id="weekly-reviews-toggle" type="checkbox">
+                <span>Enable Weekly Reviews</span>
+              </label>
+              <p class="helper-text">
+                When enabled, opening the app after a Monday&ndash;Sunday Journal Day week ends automatically generates a Weekly Review for completed weeks with Entries, skipping empty weeks.
+              </p>
+            </div>
+
+            <p class="weekly-reviews-status" id="weekly-reviews-status" role="status" aria-live="polite" hidden></p>
+
+            <div class="insights-empty-panel" id="weekly-reviews-disabled-note">
+              <p>
+                Weekly Reviews are currently off. No Weekly Reviews are generated or shown while disabled.
+              </p>
+            </div>
+
+            <div class="insights-empty-panel" id="weekly-reviews-empty" hidden>
+              <p>
+                No Weekly Reviews yet. Once a Monday&ndash;Sunday Journal Day week with at least one Entry ends, a Weekly Review will appear here automatically.
+              </p>
+            </div>
+
+            <div class="weekly-reviews-list" id="weekly-reviews-list" aria-label="Weekly Reviews" hidden></div>
           </section>
 
           <section class="journal-card lan-settings-card" id="lan-settings-view" aria-labelledby="lan-settings-title" hidden>

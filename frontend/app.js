@@ -110,6 +110,14 @@
   const confirmDeleteButton = document.querySelector("#confirm-delete-button");
   const cancelDeleteButton = document.querySelector("#cancel-delete-button");
   const lanSettingsButton = document.querySelector("#lan-settings-button");
+  const weeklyReviewsButton = document.querySelector("#weekly-reviews-button");
+  const weeklyReviewsView = document.querySelector("#weekly-reviews-view");
+  const weeklyReviewsBackButton = document.querySelector("#weekly-reviews-back-button");
+  const weeklyReviewsToggle = document.querySelector("#weekly-reviews-toggle");
+  const weeklyReviewsStatus = document.querySelector("#weekly-reviews-status");
+  const weeklyReviewsDisabledNote = document.querySelector("#weekly-reviews-disabled-note");
+  const weeklyReviewsEmpty = document.querySelector("#weekly-reviews-empty");
+  const weeklyReviewsList = document.querySelector("#weekly-reviews-list");
   const phoneSignoutButton = document.querySelector("#phone-signout-button");
   const privacyNoteText = document.querySelector("#privacy-note-text");
   const phoneLoginView = document.querySelector("#phone-login-view");
@@ -184,6 +192,10 @@
   let phoneOffline = false;
   let lanPasswordBusy = false;
   let phoneLoginBusy = false;
+  let weeklyReviewsEnabled = false;
+  let weeklyReviews = [];
+  let weeklyReviewsBusy = false;
+  let weeklyReviewsRequestToken = 0;
 
   // Hard ceiling matching the backend's 600-second limit. The browser stops
   // capture here; the backend's measured duration remains authoritative.
@@ -837,8 +849,10 @@
     resetDetailViewState();
     entryDetailView.hidden = true;
     insightsView.hidden = true;
+    weeklyReviewsView.hidden = true;
     lanSettingsView.hidden = true;
     insightsButton.setAttribute("aria-pressed", "false");
+    weeklyReviewsButton.setAttribute("aria-pressed", "false");
     lanSettingsButton.setAttribute("aria-pressed", "false");
     if (clientMode === "phone" && !phoneAuthenticated) {
       recordView.hidden = true;
@@ -1114,7 +1128,9 @@
     resetDetailViewState();
     recordView.hidden = true;
     entryDetailView.hidden = true;
+    weeklyReviewsView.hidden = true;
     lanSettingsView.hidden = true;
+    weeklyReviewsButton.setAttribute("aria-pressed", "false");
     lanSettingsButton.setAttribute("aria-pressed", "false");
     insightsView.hidden = false;
     insightsButton.setAttribute("aria-pressed", "true");
@@ -1135,8 +1151,10 @@
     updateSidebarSelection();
     recordView.hidden = true;
     insightsView.hidden = true;
+    weeklyReviewsView.hidden = true;
     lanSettingsView.hidden = true;
     insightsButton.setAttribute("aria-pressed", "false");
+    weeklyReviewsButton.setAttribute("aria-pressed", "false");
     lanSettingsButton.setAttribute("aria-pressed", "false");
     entryDetailView.hidden = false;
     detailBody.hidden = true;
@@ -2190,7 +2208,9 @@
     recordView.hidden = true;
     entryDetailView.hidden = true;
     insightsView.hidden = true;
+    weeklyReviewsView.hidden = true;
     insightsButton.setAttribute("aria-pressed", "false");
+    weeklyReviewsButton.setAttribute("aria-pressed", "false");
     lanSettingsView.hidden = false;
     lanSettingsButton.setAttribute("aria-pressed", "true");
     lanPasswordMessage.textContent = "";
@@ -2379,9 +2399,405 @@
     clientMode = "desktop";
     phoneAuthenticated = true;
     document.body.dataset.clientMode = "desktop";
-    await Promise.all([loadHealth(), loadEntries(), loadPrompts()]);
+    await Promise.all([loadHealth(), loadEntries(), loadPrompts(), syncWeeklyReviews({ silent: true })]);
   }
 
+  function formatWeekRange(weekStart, weekEnd) {
+    const startLabel = formatJournalDay(weekStart, { month: "short", day: "numeric" });
+    const endLabel = formatJournalDay(weekEnd, { month: "short", day: "numeric", year: "numeric" });
+    return `${startLabel} – ${endLabel}`;
+  }
+
+  function renderWeeklyReviews() {
+    weeklyReviewsToggle.checked = weeklyReviewsEnabled;
+    weeklyReviewsToggle.disabled = weeklyReviewsBusy;
+
+    if (!weeklyReviewsEnabled) {
+      weeklyReviewsDisabledNote.hidden = false;
+      weeklyReviewsEmpty.hidden = true;
+      weeklyReviewsList.hidden = true;
+      weeklyReviewsList.replaceChildren();
+      return;
+    }
+
+    weeklyReviewsDisabledNote.hidden = true;
+    if (!weeklyReviews.length) {
+      weeklyReviewsEmpty.hidden = false;
+      weeklyReviewsList.hidden = true;
+      weeklyReviewsList.replaceChildren();
+      return;
+    }
+
+    weeklyReviewsEmpty.hidden = true;
+    weeklyReviewsList.hidden = false;
+
+    const fragment = document.createDocumentFragment();
+    for (const review of weeklyReviews) {
+      const card = document.createElement("article");
+      card.className = "weekly-review-item";
+      card.dataset.weekStart = review.week_start;
+      card.dataset.outdated = String(Boolean(review.outdated));
+
+      const header = document.createElement("div");
+      header.className = "weekly-review-header";
+
+      const badges = document.createElement("div");
+      badges.className = "weekly-review-badges";
+
+      const interpretationBadge = document.createElement("span");
+      interpretationBadge.className = "weekly-review-badge";
+      interpretationBadge.textContent = review.interpretation_label || "Model interpretation";
+      badges.appendChild(interpretationBadge);
+
+      if (review.outdated) {
+        const outdatedBadge = document.createElement("span");
+        outdatedBadge.className = "weekly-review-outdated-badge";
+        outdatedBadge.textContent = "Outdated · Source Entries changed";
+        badges.appendChild(outdatedBadge);
+      }
+
+      const range = document.createElement("p");
+      range.className = "weekly-review-range";
+      const entryLabel = review.source_entry_count === 1 ? "1 Entry" : `${review.source_entry_count} Entries`;
+      range.textContent = `${formatWeekRange(review.week_start, review.week_end)} · ${entryLabel}`;
+
+      header.append(badges, range);
+
+      const title = document.createElement("h2");
+      title.className = "weekly-review-title";
+      title.textContent = review.title;
+
+      const overview = document.createElement("p");
+      overview.className = "weekly-review-overview";
+      overview.textContent = review.overview;
+
+      card.append(header, title, overview);
+
+      if (Array.isArray(review.themes) && review.themes.length) {
+        const themesSection = document.createElement("div");
+        themesSection.className = "weekly-review-subsection";
+        const themesHeading = document.createElement("p");
+        themesHeading.className = "eyebrow";
+        themesHeading.textContent = "Themes";
+        const themesList = document.createElement("ul");
+        themesList.className = "draft-tags";
+        for (const theme of review.themes) {
+          const item = document.createElement("li");
+          item.textContent = theme;
+          themesList.appendChild(item);
+        }
+        themesSection.append(themesHeading, themesList);
+        card.appendChild(themesSection);
+      }
+
+      if (Array.isArray(review.highlights) && review.highlights.length) {
+        const highlightsSection = document.createElement("div");
+        highlightsSection.className = "weekly-review-subsection";
+        const highlightsHeading = document.createElement("p");
+        highlightsHeading.className = "eyebrow";
+        highlightsHeading.textContent = "Highlights";
+        const highlightsList = document.createElement("ul");
+        highlightsList.className = "weekly-review-bullets";
+        for (const highlight of review.highlights) {
+          const item = document.createElement("li");
+          item.textContent = highlight;
+          highlightsList.appendChild(item);
+        }
+        highlightsSection.append(highlightsHeading, highlightsList);
+        card.appendChild(highlightsSection);
+      }
+
+      if (Array.isArray(review.open_threads) && review.open_threads.length) {
+        const threadsSection = document.createElement("div");
+        threadsSection.className = "weekly-review-subsection";
+        const threadsHeading = document.createElement("p");
+        threadsHeading.className = "eyebrow";
+        threadsHeading.textContent = "Open threads";
+        const threadsList = document.createElement("ul");
+        threadsList.className = "weekly-review-bullets";
+        for (const thread of review.open_threads) {
+          const item = document.createElement("li");
+          item.textContent = thread;
+          threadsList.appendChild(item);
+        }
+        threadsSection.append(threadsHeading, threadsList);
+        card.appendChild(threadsSection);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "weekly-review-actions";
+
+      const regenerateButton = document.createElement("button");
+      regenerateButton.type = "button";
+      regenerateButton.className = "text-button weekly-review-regenerate-button";
+      regenerateButton.textContent = "Regenerate";
+      regenerateButton.disabled = weeklyReviewsBusy;
+
+      const deleteButton = document.createElement("button");
+      deleteButton.type = "button";
+      deleteButton.className = "danger-text-button weekly-review-delete-button";
+      deleteButton.textContent = "Delete review";
+      deleteButton.disabled = weeklyReviewsBusy;
+
+      actions.append(regenerateButton, deleteButton);
+
+      const regenConfirmPanel = document.createElement("div");
+      regenConfirmPanel.className = "weekly-review-confirm-panel weekly-review-regen-confirm";
+      regenConfirmPanel.hidden = true;
+      const regenCopy = document.createElement("p");
+      regenCopy.textContent = "Regenerate this Weekly Review? This replaces the current model interpretation with a newly generated one from this week's Entries.";
+      const regenConfirmActions = document.createElement("div");
+      regenConfirmActions.className = "weekly-review-confirm-actions";
+      const confirmRegenButton = document.createElement("button");
+      confirmRegenButton.type = "button";
+      confirmRegenButton.className = "primary-button weekly-review-confirm-regenerate-button";
+      confirmRegenButton.textContent = "Confirm regenerate";
+      const cancelRegenButton = document.createElement("button");
+      cancelRegenButton.type = "button";
+      cancelRegenButton.className = "text-button";
+      cancelRegenButton.textContent = "Cancel";
+      regenConfirmActions.append(confirmRegenButton, cancelRegenButton);
+      regenConfirmPanel.append(regenCopy, regenConfirmActions);
+
+      const deleteConfirmPanel = document.createElement("div");
+      deleteConfirmPanel.className = "weekly-review-confirm-panel weekly-review-delete-confirm";
+      deleteConfirmPanel.hidden = true;
+      const deleteCopy = document.createElement("p");
+      deleteCopy.textContent = "Delete this Weekly Review? Its JSON file will be moved to trash and will not be regenerated automatically.";
+      const deleteConfirmActions = document.createElement("div");
+      deleteConfirmActions.className = "weekly-review-confirm-actions";
+      const confirmDeleteReviewButton = document.createElement("button");
+      confirmDeleteReviewButton.type = "button";
+      confirmDeleteReviewButton.className = "danger-button weekly-review-confirm-delete-button";
+      confirmDeleteReviewButton.textContent = "Confirm delete";
+      const cancelDeleteReviewButton = document.createElement("button");
+      cancelDeleteReviewButton.type = "button";
+      cancelDeleteReviewButton.className = "text-button";
+      cancelDeleteReviewButton.textContent = "Cancel";
+      deleteConfirmActions.append(confirmDeleteReviewButton, cancelDeleteReviewButton);
+      deleteConfirmPanel.append(deleteCopy, deleteConfirmActions);
+
+      regenerateButton.addEventListener("click", () => {
+        deleteConfirmPanel.hidden = true;
+        regenConfirmPanel.hidden = false;
+      });
+      cancelRegenButton.addEventListener("click", () => {
+        regenConfirmPanel.hidden = true;
+      });
+      confirmRegenButton.addEventListener("click", () => {
+        regenerateWeeklyReview(review.week_start);
+      });
+
+      deleteButton.addEventListener("click", () => {
+        regenConfirmPanel.hidden = true;
+        deleteConfirmPanel.hidden = false;
+      });
+      cancelDeleteReviewButton.addEventListener("click", () => {
+        deleteConfirmPanel.hidden = true;
+      });
+      confirmDeleteReviewButton.addEventListener("click", () => {
+        deleteWeeklyReview(review.week_start);
+      });
+
+      card.append(actions, regenConfirmPanel, deleteConfirmPanel);
+      fragment.appendChild(card);
+    }
+
+    weeklyReviewsList.replaceChildren(fragment);
+  }
+
+  async function syncWeeklyReviews({ silent = false } = {}) {
+    const requestToken = ++weeklyReviewsRequestToken;
+    if (!silent) {
+      setStatusMessage(weeklyReviewsStatus, "Checking completed weeks…");
+    }
+    try {
+      const response = await fetch("/weekly-reviews/sync", {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(formatApiError(result, `Could not sync Weekly Reviews (HTTP ${response.status}).`));
+      }
+      if (requestToken !== weeklyReviewsRequestToken) {
+        return;
+      }
+      weeklyReviewsEnabled = Boolean(result.enabled);
+      weeklyReviews = Array.isArray(result.reviews) ? result.reviews : [];
+      renderWeeklyReviews();
+      if (result.error) {
+        setStatusMessage(weeklyReviewsStatus, result.error, true);
+      } else if (!silent) {
+        setStatusMessage(weeklyReviewsStatus, "");
+      }
+    } catch (error) {
+      if (requestToken !== weeklyReviewsRequestToken) {
+        return;
+      }
+      if (!silent) {
+        setStatusMessage(
+          weeklyReviewsStatus,
+          error.message || "Could not load Weekly Reviews.",
+          true,
+        );
+      }
+    }
+  }
+
+  async function loadWeeklyReviews() {
+    const requestToken = ++weeklyReviewsRequestToken;
+    setStatusMessage(weeklyReviewsStatus, "Loading Weekly Reviews…");
+    try {
+      const response = await fetch("/weekly-reviews", {
+        headers: { Accept: "application/json" },
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(formatApiError(result, `Could not load Weekly Reviews (HTTP ${response.status}).`));
+      }
+      if (requestToken !== weeklyReviewsRequestToken) {
+        return;
+      }
+      weeklyReviewsEnabled = Boolean(result.enabled);
+      weeklyReviews = Array.isArray(result.reviews) ? result.reviews : [];
+      renderWeeklyReviews();
+      setStatusMessage(weeklyReviewsStatus, "");
+    } catch (error) {
+      if (requestToken !== weeklyReviewsRequestToken) {
+        return;
+      }
+      setStatusMessage(
+        weeklyReviewsStatus,
+        error.message || "Could not load Weekly Reviews.",
+        true,
+      );
+    }
+  }
+
+  async function toggleWeeklyReviews() {
+    if (weeklyReviewsBusy) {
+      return;
+    }
+    const desired = weeklyReviewsToggle.checked;
+    weeklyReviewsBusy = true;
+    renderWeeklyReviews();
+    setStatusMessage(
+      weeklyReviewsStatus,
+      desired ? "Enabling Weekly Reviews…" : "Disabling Weekly Reviews…",
+    );
+    try {
+      const response = await fetch("/weekly-reviews/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ enabled: desired }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(formatApiError(result, `Could not update Weekly Reviews setting (HTTP ${response.status}).`));
+      }
+      weeklyReviewsEnabled = Boolean(result.enabled);
+      if (weeklyReviewsEnabled) {
+        weeklyReviewsBusy = false;
+        await syncWeeklyReviews();
+        return;
+      }
+      weeklyReviews = [];
+      setStatusMessage(weeklyReviewsStatus, "");
+    } catch (error) {
+      weeklyReviewsToggle.checked = weeklyReviewsEnabled;
+      setStatusMessage(
+        weeklyReviewsStatus,
+        error.message || "Could not update Weekly Reviews setting.",
+        true,
+      );
+    } finally {
+      weeklyReviewsBusy = false;
+      renderWeeklyReviews();
+    }
+  }
+
+  async function regenerateWeeklyReview(weekStart) {
+    if (weeklyReviewsBusy) {
+      return;
+    }
+    weeklyReviewsBusy = true;
+    renderWeeklyReviews();
+    setStatusMessage(weeklyReviewsStatus, "Regenerating Weekly Review…");
+    try {
+      const response = await fetch(`/weekly-reviews/${encodeURIComponent(weekStart)}/regenerate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(formatApiError(result, `Could not regenerate Weekly Review (HTTP ${response.status}).`));
+      }
+      weeklyReviews = weeklyReviews.map((item) => (item.week_start === weekStart ? result : item));
+      setStatusMessage(weeklyReviewsStatus, "Weekly Review regenerated.");
+    } catch (error) {
+      setStatusMessage(
+        weeklyReviewsStatus,
+        error.message || "Could not regenerate Weekly Review.",
+        true,
+      );
+    } finally {
+      weeklyReviewsBusy = false;
+      renderWeeklyReviews();
+    }
+  }
+
+  async function deleteWeeklyReview(weekStart) {
+    if (weeklyReviewsBusy) {
+      return;
+    }
+    weeklyReviewsBusy = true;
+    renderWeeklyReviews();
+    setStatusMessage(weeklyReviewsStatus, "Deleting Weekly Review…");
+    try {
+      const response = await fetch(`/weekly-reviews/${encodeURIComponent(weekStart)}`, {
+        method: "DELETE",
+        headers: { Accept: "application/json" },
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(formatApiError(result, `Could not delete Weekly Review (HTTP ${response.status}).`));
+      }
+      weeklyReviews = weeklyReviews.filter((item) => item.week_start !== weekStart);
+      setStatusMessage(weeklyReviewsStatus, "Weekly Review deleted.");
+    } catch (error) {
+      setStatusMessage(
+        weeklyReviewsStatus,
+        error.message || "Could not delete Weekly Review.",
+        true,
+      );
+    } finally {
+      weeklyReviewsBusy = false;
+      renderWeeklyReviews();
+    }
+  }
+
+  function showWeeklyReviewsView() {
+    if (clientMode === "phone") {
+      return;
+    }
+    resetDetailViewState();
+    recordView.hidden = true;
+    entryDetailView.hidden = true;
+    insightsView.hidden = true;
+    lanSettingsView.hidden = true;
+    insightsButton.setAttribute("aria-pressed", "false");
+    lanSettingsButton.setAttribute("aria-pressed", "false");
+    weeklyReviewsView.hidden = false;
+    weeklyReviewsButton.setAttribute("aria-pressed", "true");
+    updateSidebarSelection();
+    loadWeeklyReviews();
+  }
+
+  weeklyReviewsButton.addEventListener("click", showWeeklyReviewsView);
+  weeklyReviewsBackButton.addEventListener("click", showRecordView);
+  weeklyReviewsToggle.addEventListener("change", toggleWeeklyReviews);
   lanSettingsButton.addEventListener("click", showLanSettingsView);
   lanBackButton.addEventListener("click", showRecordView);
   lanPasswordForm.addEventListener("submit", submitLanPassword);

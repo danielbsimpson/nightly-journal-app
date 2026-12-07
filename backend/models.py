@@ -11,8 +11,9 @@ yet committed. It lives only in the browser until saved via ``POST /entries``.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
+from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import (
@@ -35,6 +36,10 @@ MAX_ACTION_ITEMS = 50
 MAX_ACTION_ITEM_CHARS = 500
 MAX_EXISTING_TAGS = 200
 MAX_QUERY_CHARS = 200
+MAX_WEEKLY_REVIEW_ITEMS = 8
+MAX_WEEKLY_THEME_CHARS = 120
+MAX_WEEKLY_NOTE_CHARS = 300
+WEEKLY_REVIEW_INTERPRETATION_LABEL = "Model interpretation"
 
 
 def normalize_tags(tags: list[str]) -> list[str]:
@@ -283,3 +288,100 @@ class Insights(BaseModel):
     current_journal_day: date
     mood_over_time: list[MoodPoint]
     frequent_tags: list[TagCount]
+
+
+def _validate_non_blank_strings(
+    items: list[str],
+    *,
+    field_label: str,
+    max_chars: int,
+) -> list[str]:
+    cleaned: list[str] = []
+    for item in items:
+        stripped = item.strip()
+        if not stripped:
+            raise ValueError(f"{field_label} must not be blank")
+        if len(stripped) > max_chars:
+            raise ValueError(f"each {field_label} item must be at most {max_chars} characters")
+        cleaned.append(stripped)
+    return cleaned
+
+
+class WeeklyReviewDraft(BaseModel):
+    """Model-generated Weekly Review payload before persistence metadata is added."""
+
+    title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
+    overview: str = Field(min_length=1, max_length=MAX_SUMMARY_CHARS)
+    themes: list[str] = Field(min_length=1, max_length=MAX_WEEKLY_REVIEW_ITEMS)
+    highlights: list[str] = Field(default_factory=list, max_length=MAX_WEEKLY_REVIEW_ITEMS)
+    open_threads: list[str] = Field(default_factory=list, max_length=MAX_WEEKLY_REVIEW_ITEMS)
+
+    @field_validator("title", "overview")
+    @classmethod
+    def _strip_and_require_non_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+    @field_validator("themes")
+    @classmethod
+    def _validate_themes(cls, items: list[str]) -> list[str]:
+        return _validate_non_blank_strings(
+            items,
+            field_label="themes",
+            max_chars=MAX_WEEKLY_THEME_CHARS,
+        )
+
+    @field_validator("highlights")
+    @classmethod
+    def _validate_highlights(cls, items: list[str]) -> list[str]:
+        return _validate_non_blank_strings(
+            items,
+            field_label="highlights",
+            max_chars=MAX_WEEKLY_NOTE_CHARS,
+        )
+
+    @field_validator("open_threads")
+    @classmethod
+    def _validate_open_threads(cls, items: list[str]) -> list[str]:
+        return _validate_non_blank_strings(
+            items,
+            field_label="open_threads",
+            max_chars=MAX_WEEKLY_NOTE_CHARS,
+        )
+
+
+class WeeklyReview(WeeklyReviewDraft):
+    """A stored model interpretation spanning one Monday–Sunday Journal Day week.
+
+    Stored separately from Entries and never counted toward a Streak.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: UUID = Field(default_factory=uuid4)
+    week_start: date
+    week_end: date
+    generated_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)  # noqa: UP017
+    )
+    is_model_interpretation: Literal[True] = True
+    interpretation_label: str = WEEKLY_REVIEW_INTERPRETATION_LABEL
+    source_entry_ids: list[UUID] = Field(min_length=1)
+    source_entry_count: int = Field(ge=1)
+    source_fingerprint: str = Field(min_length=1)
+    outdated: bool = False
+    outdated_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _validate_monday_to_sunday_week(self) -> WeeklyReview:
+        if self.week_start.weekday() != 0:
+            raise ValueError("week_start must be a Monday")
+        if self.week_end != self.week_start + timedelta(days=6):
+            raise ValueError("week_end must be the Sunday 6 days after week_start")
+        if self.source_entry_count != len(self.source_entry_ids):
+            raise ValueError("source_entry_count must match source_entry_ids length")
+        if not self.interpretation_label.strip():
+            self.interpretation_label = WEEKLY_REVIEW_INTERPRETATION_LABEL
+        return self

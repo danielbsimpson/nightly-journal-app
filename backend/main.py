@@ -21,7 +21,7 @@ import re
 import tempfile
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -90,6 +90,7 @@ from backend.models import (
     EntryMetadata,
     EntryUpdate,
     Insights,
+    WeeklyReview,
     normalize_tags,
     validate_optional_prompt,
 )
@@ -100,6 +101,30 @@ from backend.stt import (
     EmptyTranscriptError,
     Transcriber,
     UnreadableAudioError,
+)
+from backend.weekly_reviews import (
+    NoSourceEntriesError,
+    mark_week_outdated,
+    sync_completed_weeks,
+    week_start_for,
+)
+from backend.weekly_reviews import (
+    delete_review as delete_weekly_review,
+)
+from backend.weekly_reviews import (
+    is_enabled as is_weekly_reviews_enabled,
+)
+from backend.weekly_reviews import (
+    list_reviews as list_weekly_reviews,
+)
+from backend.weekly_reviews import (
+    load_review as load_weekly_review,
+)
+from backend.weekly_reviews import (
+    regenerate_review as regenerate_weekly_review,
+)
+from backend.weekly_reviews import (
+    set_enabled as set_weekly_reviews_enabled,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -164,6 +189,38 @@ class LanPasswordUpdateRequest(BaseModel):
         return value
 
 
+class WeeklyReviewSettingsRequest(BaseModel):
+    """Body of ``PUT /weekly-reviews/settings``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+class WeeklyReviewRegenerateRequest(BaseModel):
+    """Body of ``POST /weekly-reviews/{week_start}/regenerate``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: bool
+
+
+class WeeklyReviewListResponse(BaseModel):
+    """Response of ``GET /weekly-reviews``."""
+
+    enabled: bool
+    reviews: list[WeeklyReview]
+
+
+class WeeklyReviewSyncResponse(BaseModel):
+    """Response of ``POST /weekly-reviews/sync``."""
+
+    enabled: bool
+    generated_weeks: list[date]
+    reviews: list[WeeklyReview]
+    error: str | None = None
+
+
 _SAFE_RECORDING_SUFFIX = re.compile(r"\.[a-z0-9]{1,10}")
 _UPLOAD_CHUNK_BYTES = 64 * 1024
 
@@ -216,10 +273,11 @@ async def _lifespan(app: FastAPI):
     logger.info("Indexed %d journal entries from %s.", count, journals_dir)
     loader = app.state.transcriber_loader or _load_transcriber
     app.state.transcriber = loader(settings)
-    if check_llama_server(
+    llama_ready = check_llama_server(
         settings.llama_server_url,
         transport=app.state.llm_transport,
-    ):
+    )
+    if llama_ready:
         logger.info("llama-server is reachable at %s.", settings.llama_server_url)
     else:
         logger.warning(
@@ -227,6 +285,23 @@ async def _lifespan(app: FastAPI):
             "it is available. Recording and transcription are unaffected.",
             settings.llama_server_url,
         )
+    if llama_ready and is_weekly_reviews_enabled(
+        journals_dir,
+        default_enabled=settings.weekly_reviews_enabled,
+    ):
+        sync_result = sync_completed_weeks(
+            journals_dir,
+            entries=load_all_entries(journals_dir),
+            settings=settings,
+            now=_current_time(),
+            transport=app.state.llm_transport,
+        )
+        if sync_result.generated_weeks:
+            logger.info(
+                "Generated %d Weekly Review(s) on startup: %s",
+                len(sync_result.generated_weeks),
+                ", ".join(day.isoformat() for day in sync_result.generated_weeks),
+            )
     yield
 
 
@@ -508,6 +583,148 @@ def create_app(
             now=_current_time(),
         )
 
+    def _mark_entry_week_outdated(entry: Entry) -> None:
+        day = journal_day_for(entry.created_at, app.state.settings.day_boundary_hour)
+        mark_week_outdated(
+            Path(app.state.settings.journals_dir),
+            week_start_for(day),
+            now=_current_time(),
+        )
+
+    @app.get("/weekly-reviews/settings")
+    def get_weekly_reviews_settings() -> dict[str, bool]:
+        journals_dir = Path(app.state.settings.journals_dir)
+        enabled = is_weekly_reviews_enabled(
+            journals_dir,
+            default_enabled=app.state.settings.weekly_reviews_enabled,
+        )
+        return {"enabled": enabled}
+
+    @app.put("/weekly-reviews/settings")
+    def update_weekly_reviews_settings(
+        body: WeeklyReviewSettingsRequest,
+    ) -> dict[str, bool]:
+        journals_dir = Path(app.state.settings.journals_dir)
+        enabled = set_weekly_reviews_enabled(journals_dir, body.enabled)
+        return {"enabled": enabled}
+
+    @app.get("/weekly-reviews", response_model=WeeklyReviewListResponse)
+    def get_weekly_reviews() -> WeeklyReviewListResponse:
+        journals_dir = Path(app.state.settings.journals_dir)
+        enabled = is_weekly_reviews_enabled(
+            journals_dir,
+            default_enabled=app.state.settings.weekly_reviews_enabled,
+        )
+        if not enabled:
+            return WeeklyReviewListResponse(enabled=False, reviews=[])
+        reviews = list_weekly_reviews(
+            journals_dir,
+            entries=load_all_entries(journals_dir),
+            day_boundary_hour=app.state.settings.day_boundary_hour,
+            now=_current_time(),
+        )
+        return WeeklyReviewListResponse(enabled=True, reviews=reviews)
+
+    @app.post("/weekly-reviews/sync", response_model=WeeklyReviewSyncResponse)
+    def sync_weekly_reviews() -> WeeklyReviewSyncResponse:
+        journals_dir = Path(app.state.settings.journals_dir)
+        result = sync_completed_weeks(
+            journals_dir,
+            entries=load_all_entries(journals_dir),
+            settings=app.state.settings,
+            now=_current_time(),
+            transport=app.state.llm_transport,
+        )
+        return WeeklyReviewSyncResponse(
+            enabled=result.enabled,
+            generated_weeks=result.generated_weeks,
+            reviews=result.reviews,
+            error=result.error,
+        )
+
+    @app.post("/weekly-reviews/{week_start}/regenerate", response_model=WeeklyReview)
+    def regenerate_weekly_review_endpoint(
+        week_start: date,
+        body: WeeklyReviewRegenerateRequest,
+    ) -> WeeklyReview | JSONResponse:
+        journals_dir = Path(app.state.settings.journals_dir)
+        enabled = is_weekly_reviews_enabled(
+            journals_dir,
+            default_enabled=app.state.settings.weekly_reviews_enabled,
+        )
+        if not enabled:
+            return error_response(
+                403,
+                code="WEEKLY_REVIEWS_DISABLED",
+                message="Weekly Reviews are currently disabled.",
+                retryable=False,
+            )
+        if week_start.weekday() != 0:
+            raise HTTPException(
+                status_code=422,
+                detail="week_start must be a Monday.",
+            )
+        if not body.confirmed:
+            return error_response(
+                409,
+                code="CONFIRMATION_REQUIRED",
+                message="Explicit confirmation is required before regenerating a Weekly Review.",
+                retryable=False,
+            )
+        if load_weekly_review(journals_dir, week_start) is None:
+            raise HTTPException(status_code=404, detail="Weekly Review not found.")
+
+        try:
+            return regenerate_weekly_review(
+                journals_dir,
+                week_start,
+                entries=load_all_entries(journals_dir),
+                settings=app.state.settings,
+                now=_current_time(),
+                transport=app.state.llm_transport,
+            )
+        except NoSourceEntriesError as error:
+            return error_response(
+                409,
+                code="NO_SOURCE_ENTRIES",
+                message=str(error),
+                retryable=False,
+            )
+        except tuple(_PROCESS_ERRORS) as error:
+            status, code, message = _PROCESS_ERRORS[type(error)]
+            logger.error(
+                "/weekly-reviews/%s/regenerate failed with %s: %s",
+                week_start.isoformat(),
+                code,
+                error,
+            )
+            return error_response(
+                status,
+                code=code,
+                message=message,
+                retryable=True,
+            )
+
+    @app.delete("/weekly-reviews/{week_start}")
+    def remove_weekly_review(week_start: date) -> dict[str, str]:
+        if week_start.weekday() != 0:
+            raise HTTPException(
+                status_code=422,
+                detail="week_start must be a Monday.",
+            )
+        journals_dir = Path(app.state.settings.journals_dir)
+        try:
+            trashed_path = delete_weekly_review(journals_dir, week_start)
+        except OSError as error:
+            logger.exception("Could not delete Weekly Review %s.", week_start.isoformat())
+            raise HTTPException(
+                status_code=500,
+                detail="The Weekly Review could not be deleted.",
+            ) from error
+        if trashed_path is None:
+            raise HTTPException(status_code=404, detail="Weekly Review not found.")
+        return {"week_start": week_start.isoformat(), "status": "deleted"}
+
     @app.get("/export")
     def export_entries(format: ExportFormat = ExportFormat.JSON) -> Response:
         entries = load_all_entries(Path(app.state.settings.journals_dir))
@@ -580,7 +797,10 @@ def create_app(
 
     @app.post("/entries", response_model=Entry, status_code=201)
     def create_entry(request: EntryCreate) -> Entry:
-        entry = Entry(**request.model_dump())
+        entry = Entry(
+            **request.model_dump(),
+            created_at=_current_time().astimezone(timezone.utc),  # noqa: UP017
+        )
         try:
             saved = save_entry(entry, Path(app.state.settings.journals_dir))
         except OSError as error:
@@ -590,6 +810,7 @@ def create_app(
                 detail="The Entry could not be saved to the journal.",
             ) from error
         app.state.entry_index.add(saved)
+        _mark_entry_week_outdated(saved)
         return saved
 
     @app.patch("/entries/{entry_id}", response_model=EntryDetail)
@@ -609,6 +830,7 @@ def create_app(
         if updated is None:
             raise HTTPException(status_code=404, detail="Entry not found.")
         app.state.entry_index.add(updated)
+        _mark_entry_week_outdated(updated)
         return _entry_detail(updated, app.state.settings.day_boundary_hour)
 
     @app.post("/entries/{entry_id}/reprocess", response_model=Draft)
@@ -627,8 +849,10 @@ def create_app(
 
     @app.delete("/entries/{entry_id}")
     def remove_entry(entry_id: UUID) -> dict[str, str]:
+        journals_dir = Path(app.state.settings.journals_dir)
+        existing = load_entry(entry_id, journals_dir)
         try:
-            trashed_path = delete_entry(entry_id, Path(app.state.settings.journals_dir))
+            trashed_path = delete_entry(entry_id, journals_dir)
         except OSError as error:
             logger.exception("Could not delete Entry %s.", entry_id)
             raise HTTPException(
@@ -638,6 +862,8 @@ def create_app(
         if trashed_path is None:
             raise HTTPException(status_code=404, detail="Entry not found.")
         app.state.entry_index.remove(entry_id)
+        if existing is not None:
+            _mark_entry_week_outdated(existing)
         return {"id": str(entry_id), "status": "deleted"}
 
     frontend_dir = Path(__file__).resolve().parent.parent / "frontend"

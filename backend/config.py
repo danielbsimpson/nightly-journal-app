@@ -46,6 +46,8 @@ class Settings(BaseSettings):
 
     # ─── Journaling ──────────────────────────────────────────────────────
     day_boundary_hour: int = Field(default=4, ge=0, le=23)
+    # Opt-in Weekly Reviews spanning Monday–Sunday Journal Days (off by default).
+    weekly_reviews_enabled: bool = False
 
     # ─── Backend ─────────────────────────────────────────────────────────
     backend_host: str = "127.0.0.1"

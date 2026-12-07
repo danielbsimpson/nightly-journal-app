@@ -1709,3 +1709,140 @@ def test_browser_desktop_lan_phone_capture_settings_and_cert_instructions(tmp_pa
 
     assert app.state.lan_auth.verify_password("rotated-lan-password") is True
     assert app.state.lan_auth.verify_password("initial-lan-password") is False
+
+
+def test_browser_opt_in_weekly_reviews_flow(tmp_path, monkeypatch):
+    browser_exe = _find_browser()
+    if browser_exe is None:
+        pytest.skip("No Chromium-based browser available for browser acceptance tests.")
+
+    journals_dir = tmp_path / "journals"
+    entry = _write_entry(
+        journals_dir,
+        created_at=datetime(2026, 6, 10, 21, 0).astimezone(),
+        title="Midweek Walk",
+        mood="reflective",
+        tags=["walk", "work", "rest"],
+        summary="Took a long evening walk after wrapping up a tough sprint.",
+        raw_transcript="Took a long evening walk after wrapping up a tough sprint.",
+    )
+    fixed_now = datetime(2026, 6, 15, 10, 0).astimezone()
+    monkeypatch.setattr(main, "_current_time", lambda: fixed_now)
+
+    generation_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal generation_calls
+        if request.url.path.endswith("/health"):
+            return httpx.Response(200, json={"status": "ok"})
+        generation_calls += 1
+        content = json.dumps(
+            {
+                "title": f"Week of June 8 (v{generation_calls})",
+                "overview": "Evening walks offered a calm reset after focused work.",
+                "themes": ["rest", "evening walks"],
+                "highlights": ["Wrapped up the sprint cleanly."],
+                "open_threads": ["Keep protecting evening downtime."],
+            }
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    settings = Settings(journals_dir=str(journals_dir), day_boundary_hour=4)
+    app = main.create_app(
+        settings,
+        transcriber_loader=lambda _s: None,
+        llm_transport=httpx.MockTransport(handler),
+    )
+
+    async def _run(ws_url: str, base_url: str) -> None:
+        async with _CDPPage(ws_url) as page:
+            await page.set_viewport(1280, 900)
+            await page.send("Page.navigate", {"url": base_url})
+            await page.wait_for("document.body.dataset.clientMode === 'desktop'")
+
+            # Open Weekly Reviews view: disabled by default, none generated or shown.
+            await page.evaluate("document.querySelector('#weekly-reviews-button').click()")
+            await page.wait_for(
+                "document.querySelector('#weekly-reviews-view').hidden === false "
+                "&& document.querySelector('#weekly-reviews-disabled-note').hidden === false"
+            )
+            initial = await page.evaluate(
+                """(() => ({
+                    checked: document.querySelector('#weekly-reviews-toggle').checked,
+                    listHidden: document.querySelector('#weekly-reviews-list').hidden,
+                    cardCount: document.querySelectorAll('.weekly-review-item').length,
+                }))()"""
+            )
+            assert initial == {"checked": False, "listHidden": True, "cardCount": 0}
+
+            # Opt in -> automatically catches up the completed 2026-06-08..2026-06-14 week.
+            await page.evaluate("document.querySelector('#weekly-reviews-toggle').click()")
+            await page.wait_for(
+                "document.querySelectorAll('.weekly-review-item').length === 1"
+            )
+            first_card = await page.evaluate(
+                """(() => {
+                    const card = document.querySelector('.weekly-review-item');
+                    return {
+                        weekStart: card.dataset.weekStart,
+                        outdated: card.dataset.outdated,
+                        badge: card.querySelector('.weekly-review-badge').textContent,
+                        title: card.querySelector('.weekly-review-title').textContent,
+                        editableInputs: card.querySelectorAll('input, textarea, [contenteditable="true"]').length,
+                    };
+                })()"""
+            )
+            assert first_card == {
+                "weekStart": "2026-06-08",
+                "outdated": "false",
+                "badge": "Model interpretation",
+                "title": "Week of June 8 (v1)",
+                "editableInputs": 0,
+            }
+
+            # Edit the source Entry -> Weekly Review is marked outdated.
+            await page.evaluate(
+                f"""fetch('/entries/{entry["id"]}', {{
+                    method: 'PATCH',
+                    headers: {{ 'Content-Type': 'application/json' }},
+                    body: JSON.stringify({{ title: 'Midweek Walk Updated' }})
+                }})"""
+            )
+            await page.evaluate("document.querySelector('#weekly-reviews-button').click()")
+            await page.wait_for(
+                "document.querySelector('.weekly-review-item')?.dataset.outdated === 'true'"
+            )
+
+            # Clicking Regenerate shows confirmation first without calling the model yet.
+            await page.evaluate("document.querySelector('.weekly-review-regenerate-button').click()")
+            await page.wait_for(
+                "document.querySelector('.weekly-review-regen-confirm').hidden === false"
+            )
+            assert generation_calls == 1
+
+            # Confirm regenerate -> updates title and clears outdated badge.
+            await page.evaluate(
+                "document.querySelector('.weekly-review-confirm-regenerate-button').click()"
+            )
+            await page.wait_for(
+                "document.querySelector('.weekly-review-title')?.textContent === 'Week of June 8 (v2)' "
+                "&& document.querySelector('.weekly-review-item')?.dataset.outdated === 'false'"
+            )
+
+            # Delete review with confirmation -> removed from list.
+            await page.evaluate("document.querySelector('.weekly-review-delete-button').click()")
+            await page.wait_for(
+                "document.querySelector('.weekly-review-delete-confirm').hidden === false"
+            )
+            await page.evaluate(
+                "document.querySelector('.weekly-review-confirm-delete-button').click()"
+            )
+            await page.wait_for(
+                "document.querySelectorAll('.weekly-review-item').length === 0 "
+                "&& document.querySelector('#weekly-reviews-empty').hidden === false"
+            )
+
+    with _LiveServer(app) as server, _HeadlessBrowser(browser_exe) as ws_url:
+        asyncio.run(_run(ws_url, server.url))
+
+    assert generation_calls == 2

@@ -17,12 +17,13 @@ import json
 import logging
 import time
 from collections.abc import Sequence
+from datetime import date
 
 import httpx
 from pydantic import ValidationError
 
 from backend.config import Settings
-from backend.models import Draft, Mood
+from backend.models import Draft, Entry, Mood, WeeklyReviewDraft
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,22 @@ SYSTEM_PROMPT = (
     "- tags: array of 3-5 lowercase topic tags\n"
     "- action_items: array of any tasks or commitments the author mentioned "
     "(empty if none)"
+)
+
+WEEKLY_REVIEW_SYSTEM_PROMPT = (
+    "You are a thoughtful, non-judgmental journaling assistant producing a "
+    "Weekly Review across one Monday–Sunday week of Journal Days. Your output "
+    "is explicitly a model interpretation, not a journal entry. Never advise, "
+    "diagnose, score, or invent events that are not present in the provided "
+    "Entries. Synthesize recurring themes, notable moments, and open threads "
+    "grounding every observation in the Entries provided.\n"
+    "Return ONLY a JSON object with these fields:\n"
+    "- title: a short, descriptive title for the week (max 10 words)\n"
+    "- overview: a clear, grounded 2-4 sentence synthesis of the week\n"
+    "- themes: array of 1-8 concise recurring themes from the week\n"
+    "- highlights: array of 0-8 notable moments or shifts from the week\n"
+    "- open_threads: array of 0-8 unresolved questions, tensions, or "
+    "commitments mentioned across the week (empty if none)"
 )
 
 
@@ -164,11 +181,111 @@ def _repair_prompt(error: Exception) -> str:
     )
 
 
+def generate_weekly_review(
+    week_start: date,
+    week_end: date,
+    entries: Sequence[tuple[date, Entry]],
+    settings: Settings,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> WeeklyReviewDraft:
+    """Generate a Weekly Review interpretation across one week's Entries via llama-server.
+
+    Uses JSON-schema constrained output with one repair retry within the shared
+    ``PROCESS_DEADLINE_SECONDS`` deadline. Never touches disk.
+    """
+
+    if not entries:
+        raise ValueError("entries must not be empty when generating a Weekly Review")
+
+    deadline = time.monotonic() + PROCESS_DEADLINE_SECONDS
+    messages = [
+        {"role": "system", "content": WEEKLY_REVIEW_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": _weekly_review_user_prompt(week_start, week_end, entries),
+        },
+    ]
+    schema = _weekly_review_schema()
+
+    with httpx.Client(transport=transport) as client:
+        content = _complete(
+            client,
+            settings,
+            messages,
+            deadline,
+            schema_name="weekly_review",
+            schema=schema,
+        )
+        try:
+            return _validate_weekly_review(content)
+        except (json.JSONDecodeError, ValidationError) as error:
+            logger.warning(
+                "Weekly Review failed validation; retrying with repair prompt: %s",
+                error,
+            )
+            messages += [
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": _weekly_review_repair_prompt(error)},
+            ]
+            content = _complete(
+                client,
+                settings,
+                messages,
+                deadline,
+                schema_name="weekly_review",
+                schema=schema,
+            )
+            try:
+                return _validate_weekly_review(content)
+            except (json.JSONDecodeError, ValidationError) as repair_error:
+                logger.error("Weekly Review still invalid after repair: %s", repair_error)
+                raise ProcessingFailedError(
+                    "The model returned an invalid Weekly Review, even after a repair attempt."
+                ) from repair_error
+
+
+def _weekly_review_user_prompt(
+    week_start: date,
+    week_end: date,
+    entries: Sequence[tuple[date, Entry]],
+) -> str:
+    lines = [
+        f"Week (Monday–Sunday Journal Days): {week_start.isoformat()} to {week_end.isoformat()}",
+        f"Total Entries: {len(entries)}",
+        "",
+        "Entries in chronological order:",
+    ]
+    for journal_day, entry in entries:
+        lines.append(f"- Journal Day: {journal_day.isoformat()} ({journal_day:%A})")
+        lines.append(f"  Title: {entry.title}")
+        lines.append(f"  Mood: {entry.mood.value}")
+        lines.append(f"  Tags: {', '.join(entry.tags)}")
+        if entry.prompt:
+            lines.append(f"  Prompt: {entry.prompt}")
+        lines.append(f"  Summary: {entry.summary}")
+        if entry.action_items:
+            lines.append(f"  Action items: {'; '.join(entry.action_items)}")
+    return "\n".join(lines)
+
+
+def _weekly_review_repair_prompt(error: Exception) -> str:
+    return (
+        "That response was not a valid Weekly Review. Error:\n"
+        f"{error}\n\n"
+        "Respond again with ONLY the corrected JSON object, with exactly the "
+        "fields title, overview, themes (1-8 non-blank items), highlights, open_threads."
+    )
+
+
 def _complete(
     client: httpx.Client,
     settings: Settings,
     messages: list[dict],
     deadline: float,
+    *,
+    schema_name: str = "draft",
+    schema: dict | None = None,
 ) -> str:
     """Make one chat-completion request within the remaining deadline."""
 
@@ -181,7 +298,11 @@ def _complete(
         "temperature": settings.llama_temperature,
         "response_format": {
             "type": "json_schema",
-            "json_schema": {"name": "draft", "strict": True, "schema": _draft_schema()},
+            "json_schema": {
+                "name": schema_name,
+                "strict": True,
+                "schema": schema if schema is not None else _draft_schema(),
+            },
         },
     }
     if settings.llama_model:
@@ -230,3 +351,14 @@ def _draft_schema() -> dict:
 
 def _validate(content: str) -> Draft:
     return Draft.model_validate(json.loads(content))
+
+
+def _weekly_review_schema() -> dict:
+    schema = WeeklyReviewDraft.model_json_schema()
+    schema.pop("$defs", None)
+    schema["required"] = ["title", "overview", "themes", "highlights", "open_threads"]
+    return schema
+
+
+def _validate_weekly_review(content: str) -> WeeklyReviewDraft:
+    return WeeklyReviewDraft.model_validate(json.loads(content))
