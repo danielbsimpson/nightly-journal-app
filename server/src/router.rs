@@ -10,7 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 use uuid::Uuid;
@@ -24,13 +24,16 @@ use crate::journal::{
 };
 use crate::llm::process_transcript;
 use crate::models::{
-    Draft, Entry, EntryCreate, EntryDetail, EntryMetadata, EntryUpdate, MAX_EXISTING_TAGS,
-    MAX_QUERY_CHARS, MAX_TAG_CHARS, Mood, ProcessRequest, TranscriptionResponse,
+    Draft, Entry, EntryCreate, EntryDetail, EntryMetadata, EntryUpdate, Insights,
+    MAX_EXISTING_TAGS, MAX_QUERY_CHARS, MAX_TAG_CHARS, Mood, ProcessRequest,
+    TranscriptionResponse,
 };
 use crate::prompts::DEFAULT_PROMPTS;
 use crate::pwa::serve_pwa;
 use crate::sidecar::SidecarSupervisor;
 use crate::stt::transcribe_recording;
+
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -38,6 +41,7 @@ pub struct AppState {
     pub index: Arc<RwLock<EntryIndex>>,
     pub supervisor: Arc<SidecarSupervisor>,
     pub http_client: reqwest::Client,
+    pub clock: Clock,
 }
 
 #[derive(Serialize)]
@@ -63,8 +67,20 @@ pub fn build_app(settings: Settings) -> io::Result<Router> {
     Ok(router)
 }
 
+pub fn build_app_with_clock(settings: Settings, clock: Clock) -> io::Result<Router> {
+    let (router, _supervisor) = build_app_with_supervisor_and_clock(settings, clock)?;
+    Ok(router)
+}
+
 pub fn build_app_with_supervisor(
     settings: Settings,
+) -> io::Result<(Router, Arc<SidecarSupervisor>)> {
+    build_app_with_supervisor_and_clock(settings, Arc::new(Utc::now))
+}
+
+pub fn build_app_with_supervisor_and_clock(
+    settings: Settings,
+    clock: Clock,
 ) -> io::Result<(Router, Arc<SidecarSupervisor>)> {
     initialize_journal_directories(&settings.journals_dir)?;
     let mut index = EntryIndex::new();
@@ -88,12 +104,14 @@ pub fn build_app_with_supervisor(
         index: Arc::new(RwLock::new(index)),
         supervisor: Arc::clone(&supervisor),
         http_client,
+        clock,
     });
 
     let router = Router::new()
         .route("/health", get(health))
         .route("/prompts", get(list_prompts))
         .route("/tags", get(list_tags))
+        .route("/insights", get(get_insights))
         .route(
             "/transcribe",
             post(transcribe).layer(DefaultBodyLimit::max(max_upload_body)),
@@ -369,13 +387,23 @@ async fn list_tags(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
     Json(tags)
 }
 
+async fn get_insights(State(state): State<Arc<AppState>>) -> Json<Insights> {
+    let now = (state.clock)();
+    let insights = state
+        .index
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .insights(state.settings.day_boundary_hour, now);
+    Json(insights)
+}
+
 async fn create_entry(
     State(state): State<Arc<AppState>>,
     payload: Result<Json<EntryCreate>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Entry>), ApiError> {
     let Json(body) = payload.map_err(map_json_rejection)?;
     let entry = body
-        .into_entry(Utc::now())
+        .into_entry((state.clock)())
         .map_err(ApiError::validation)?;
 
     save_entry(&entry, &state.settings.journals_dir).map_err(|err| {

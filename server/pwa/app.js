@@ -28,6 +28,7 @@ const state = {
   selectedTag: "",
   entries: [],
   tags: [],
+  insights: null,
   prompts: [],
   promptIndex: 0,
   usePrompt: true,
@@ -126,6 +127,18 @@ const els = {
   discardDraftBtn: document.getElementById("discard-draft-btn"),
   draftTranscript: document.getElementById("draft-transcript"),
 
+  insightsStatus: document.getElementById("insights-status"),
+  insightsBody: document.getElementById("insights-body"),
+  insightsStreakValue: document.getElementById("insights-streak-value"),
+  insightsStreakNote: document.getElementById("insights-streak-note"),
+  insightsTotalEntries: document.getElementById("insights-total-entries"),
+  insightsTotalWords: document.getElementById("insights-total-words"),
+  insightsEmpty: document.getElementById("insights-empty"),
+  insightsMoodSection: document.getElementById("insights-mood-section"),
+  insightsMoodChart: document.getElementById("insights-mood-chart"),
+  insightsTagsSection: document.getElementById("insights-tags-section"),
+  insightsTagsList: document.getElementById("insights-tags-list"),
+
   healthOverall: document.getElementById("health-overall"),
   healthTranscription: document.getElementById("health-transcription"),
   healthProcessing: document.getElementById("health-processing"),
@@ -142,6 +155,7 @@ function setOnlineStatus(isOnline) {
     loadEntries();
     loadTags();
     loadPrompts();
+    loadInsights();
   }
 }
 
@@ -334,6 +348,270 @@ async function loadTags() {
     renderTagFilterBar();
   } catch {
     // Offline banner handles unreachable state
+  }
+}
+
+function formatValenceLabel(valence) {
+  if (valence > 0) return "+1";
+  if (valence < 0) return "−1";
+  return "0";
+}
+
+function formatJournalDayShort(isoDate) {
+  const parts = String(isoDate || "").split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return String(isoDate || "");
+  }
+  const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+  return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function renderMoodChart(points) {
+  const svgNs = "http://www.w3.org/2000/svg";
+  const width = 360;
+  const height = 190;
+  const plotLeft = 36;
+  const plotRight = 344;
+  const yByValence = { 1: 26, 0: 88, "-1": 150 };
+
+  const svg = document.createElementNS(svgNs, "svg");
+  svg.setAttribute("class", "mood-chart-svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute(
+    "aria-label",
+    `Mood over time across ${points.length} ${points.length === 1 ? "Entry" : "Entries"} on the fixed Valence scale`
+  );
+
+  for (const valence of [1, 0, -1]) {
+    const y = yByValence[String(valence)];
+    const line = document.createElementNS(svgNs, "line");
+    line.setAttribute(
+      "class",
+      valence === 0
+        ? "mood-chart-gridline mood-chart-gridline--zero"
+        : "mood-chart-gridline"
+    );
+    line.setAttribute("x1", String(plotLeft));
+    line.setAttribute("x2", String(plotRight));
+    line.setAttribute("y1", String(y));
+    line.setAttribute("y2", String(y));
+    svg.appendChild(line);
+
+    const text = document.createElementNS(svgNs, "text");
+    text.setAttribute("class", "mood-chart-axis-label");
+    text.setAttribute("x", String(plotLeft - 8));
+    text.setAttribute("y", String(y + 4));
+    text.setAttribute("text-anchor", "end");
+    text.textContent = formatValenceLabel(valence);
+    svg.appendChild(text);
+  }
+
+  const timestamps = points.map((point) => Date.parse(point.created_at));
+  const hasValidTimestamps = timestamps.every(Number.isFinite);
+  const minTs = hasValidTimestamps ? Math.min(...timestamps) : 0;
+  const maxTs = hasValidTimestamps ? Math.max(...timestamps) : 0;
+  const timeSpan = maxTs - minTs;
+
+  const coordinates = points.map((point, index) => {
+    let x;
+    if (points.length === 1) {
+      x = (plotLeft + plotRight) / 2;
+    } else if (hasValidTimestamps && timeSpan > 0) {
+      x =
+        plotLeft +
+        ((timestamps[index] - minTs) / timeSpan) * (plotRight - plotLeft);
+    } else {
+      x = plotLeft + (index / (points.length - 1)) * (plotRight - plotLeft);
+    }
+    const y = yByValence[String(point.valence)] ?? yByValence["0"];
+    return { x, y, point };
+  });
+
+  if (coordinates.length > 1) {
+    const polyline = document.createElementNS(svgNs, "polyline");
+    polyline.setAttribute("class", "mood-chart-line");
+    polyline.setAttribute(
+      "points",
+      coordinates.map(({ x, y }) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")
+    );
+    svg.appendChild(polyline);
+  }
+
+  const labelIndices = [];
+  if (coordinates.length === 1) {
+    labelIndices.push(0);
+  } else if (coordinates.length > 1) {
+    labelIndices.push(0);
+    const middleIndex = Math.floor((coordinates.length - 1) / 2);
+    if (
+      middleIndex > 0 &&
+      middleIndex < coordinates.length - 1 &&
+      coordinates[middleIndex].x - coordinates[0].x >= 68 &&
+      coordinates[coordinates.length - 1].x - coordinates[middleIndex].x >= 68
+    ) {
+      labelIndices.push(middleIndex);
+    }
+    labelIndices.push(coordinates.length - 1);
+  }
+
+  for (const index of labelIndices) {
+    const { x, point } = coordinates[index];
+    const text = document.createElementNS(svgNs, "text");
+    text.setAttribute("class", "mood-chart-axis-label");
+    text.setAttribute("x", x.toFixed(1));
+    text.setAttribute("y", String(height - 8));
+    text.setAttribute(
+      "text-anchor",
+      index === 0 && coordinates.length > 1
+        ? "start"
+        : index === coordinates.length - 1 && coordinates.length > 1
+          ? "end"
+          : "middle"
+    );
+    text.textContent = formatJournalDayShort(point.journal_day);
+    svg.appendChild(text);
+  }
+
+  for (const { x, y, point } of coordinates) {
+    const circle = document.createElementNS(svgNs, "circle");
+    circle.setAttribute("class", "mood-chart-point");
+    circle.setAttribute("cx", x.toFixed(1));
+    circle.setAttribute("cy", y.toFixed(1));
+    circle.setAttribute("r", "6");
+    circle.setAttribute("tabindex", "0");
+    circle.setAttribute("role", "button");
+    circle.dataset.entryId = point.entry_id;
+    circle.dataset.mood = point.mood;
+    circle.dataset.valence = String(point.valence);
+    circle.dataset.journalDay = point.journal_day;
+
+    const pointLabel = `${point.title} · ${point.mood} (${formatValenceLabel(point.valence)}) · ${point.journal_day}`;
+    circle.setAttribute("aria-label", pointLabel);
+
+    const tooltip = document.createElementNS(svgNs, "title");
+    tooltip.textContent = pointLabel;
+    circle.appendChild(tooltip);
+
+    const openPointEntry = () => {
+      switchTab("entries");
+      openEntryDetail(point.entry_id);
+    };
+    circle.addEventListener("click", openPointEntry);
+    circle.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openPointEntry();
+      }
+    });
+
+    svg.appendChild(circle);
+  }
+
+  els.insightsMoodChart.replaceChildren(svg);
+}
+
+function renderFrequentTags(tags) {
+  const maxCount = Math.max(1, ...tags.map((item) => item.count));
+  const fragment = document.createDocumentFragment();
+
+  for (const item of tags) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "frequent-tag-button";
+    btn.dataset.tag = item.tag;
+    btn.dataset.count = String(item.count);
+
+    const name = document.createElement("span");
+    name.className = "frequent-tag-name";
+    name.textContent = `#${item.tag}`;
+
+    const track = document.createElement("span");
+    track.className = "frequent-tag-bar-track";
+    track.setAttribute("aria-hidden", "true");
+
+    const fill = document.createElement("span");
+    fill.className = "frequent-tag-bar-fill";
+    fill.style.width = `${Math.max(8, Math.round((item.count / maxCount) * 100))}%`;
+    track.appendChild(fill);
+
+    const count = document.createElement("span");
+    count.className = "frequent-tag-count";
+    count.textContent = item.count === 1 ? "1 entry" : `${item.count} entries`;
+
+    btn.append(name, track, count);
+    btn.addEventListener("click", () => {
+      state.selectedTag = item.tag;
+      renderTagFilterBar();
+      updateClearFiltersVisibility();
+      closeEntryDetail();
+      switchTab("entries");
+      loadEntries();
+    });
+
+    li.appendChild(btn);
+    fragment.appendChild(li);
+  }
+
+  els.insightsTagsList.replaceChildren(fragment);
+}
+
+function renderInsights(data) {
+  const streak = Number.isFinite(data.current_streak) ? data.current_streak : 0;
+  const totalEntries = Number.isFinite(data.total_entries) ? data.total_entries : 0;
+  const totalWords = Number.isFinite(data.total_words) ? data.total_words : 0;
+  const points = Array.isArray(data.mood_over_time) ? data.mood_over_time : [];
+  const frequentTags = Array.isArray(data.frequent_tags) ? data.frequent_tags : [];
+
+  els.insightsStreakValue.textContent = streak === 1 ? "1 day" : `${streak} days`;
+  els.insightsStreakNote.textContent = data.current_journal_day
+    ? `Consecutive Journal Days · through ${data.current_journal_day}`
+    : "Consecutive Journal Days";
+  els.insightsTotalEntries.textContent = totalEntries.toLocaleString();
+  els.insightsTotalWords.textContent = totalWords.toLocaleString();
+
+  if (totalEntries === 0) {
+    els.insightsEmpty.hidden = false;
+    els.insightsMoodSection.hidden = true;
+    els.insightsTagsSection.hidden = true;
+    els.insightsMoodChart.replaceChildren();
+    els.insightsTagsList.replaceChildren();
+    return;
+  }
+
+  els.insightsEmpty.hidden = true;
+  els.insightsMoodSection.hidden = points.length === 0;
+  if (points.length > 0) {
+    renderMoodChart(points);
+  } else {
+    els.insightsMoodChart.replaceChildren();
+  }
+
+  els.insightsTagsSection.hidden = frequentTags.length === 0;
+  if (frequentTags.length > 0) {
+    renderFrequentTags(frequentTags);
+  } else {
+    els.insightsTagsList.replaceChildren();
+  }
+}
+
+async function loadInsights() {
+  try {
+    const data = await apiFetch("/insights");
+    state.insights = data;
+    els.insightsStatus.hidden = true;
+    els.insightsStatus.textContent = "";
+    els.insightsBody.hidden = false;
+    renderInsights(data);
+  } catch (err) {
+    if (!state.insights) {
+      els.insightsBody.hidden = true;
+    }
+    els.insightsStatus.hidden = false;
+    els.insightsStatus.textContent = !state.online
+      ? "Laptop offline — unable to load insights."
+      : err.message || "Failed to load insights.";
   }
 }
 
@@ -709,7 +987,7 @@ async function submitDraftForm(event) {
       body: JSON.stringify(payload),
     });
     resetDraftSession();
-    await Promise.all([loadEntries(), loadTags()]);
+    await Promise.all([loadEntries(), loadTags(), loadInsights()]);
     switchTab("entries");
     await openEntryDetail(saved.id);
   } catch (err) {
@@ -835,7 +1113,7 @@ async function submitEditForm(event) {
       body: JSON.stringify(payload),
     });
     renderEntryDetail(updated);
-    await Promise.all([loadEntries(), loadTags()]);
+    await Promise.all([loadEntries(), loadTags(), loadInsights()]);
   } catch (err) {
     els.detailError.textContent = err.message || "Could not save changes.";
     els.detailError.hidden = false;
@@ -848,7 +1126,7 @@ async function confirmDeleteEntry() {
   try {
     await apiFetch(`/entries/${state.activeEntry.id}`, { method: "DELETE" });
     closeEntryDetail();
-    await Promise.all([loadEntries(), loadTags()]);
+    await Promise.all([loadEntries(), loadTags(), loadInsights()]);
   } catch (err) {
     els.detailError.textContent = err.message || "Could not delete entry.";
     els.detailError.hidden = false;
@@ -871,6 +1149,8 @@ function switchTab(tabName) {
   }
   if (tabName === "settings" || tabName === "record") {
     loadHealth();
+  } else if (tabName === "insights") {
+    loadInsights();
   }
 }
 
@@ -944,7 +1224,13 @@ function bindEvents() {
 }
 
 async function refreshAll() {
-  await Promise.all([loadHealth(), loadEntries(), loadTags(), loadPrompts()]);
+  await Promise.all([
+    loadHealth(),
+    loadEntries(),
+    loadTags(),
+    loadPrompts(),
+    loadInsights(),
+  ]);
 }
 
 function init() {

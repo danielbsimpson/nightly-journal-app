@@ -667,3 +667,239 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+function formatLocalIsoDate(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence trend, and Tag counts", async (t) => {
+  const browserPath = findBrowser();
+  if (!browserPath) {
+    t.skip("No Chrome/Edge browser found on this machine.");
+    return;
+  }
+
+  const serverBin = findServerBinary();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nightly-pwa-insights-test-"));
+  const journalsDir = path.join(tempRoot, "journals");
+  const chromeProfileDir = path.join(tempRoot, "chrome-profile");
+  fs.mkdirSync(journalsDir, { recursive: true });
+  fs.mkdirSync(chromeProfileDir, { recursive: true });
+
+  // Derive current Journal Day under DAY_BOUNDARY_HOUR=4 so the test is deterministic at any hour.
+  const now = new Date();
+  const currentJournalDate = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - (now.getHours() < 4 ? 1 : 0),
+    12,
+    0,
+    0
+  );
+  const currentJournalDayStr = formatLocalIsoDate(currentJournalDate);
+
+  // Post-midnight Entry at 01:30 local on currentJournalDate -> belongs to yesterday's Journal Day (currentJournalDate - 1)
+  const postMidnightYesterday = new Date(
+    currentJournalDate.getFullYear(),
+    currentJournalDate.getMonth(),
+    currentJournalDate.getDate(),
+    1,
+    30,
+    0
+  );
+  const twoDaysAgoEvening = new Date(
+    currentJournalDate.getFullYear(),
+    currentJournalDate.getMonth(),
+    currentJournalDate.getDate() - 2,
+    21,
+    0,
+    0
+  );
+  // Gap at currentJournalDate - 3 so streak stays 2 (yesterday + 2 days ago), with current Journal Day unwritten
+  const fourDaysAgoEvening = new Date(
+    currentJournalDate.getFullYear(),
+    currentJournalDate.getMonth(),
+    currentJournalDate.getDate() - 4,
+    20,
+    0,
+    0
+  );
+
+  const entryOldest = writeEntryFixture(journalsDir, {
+    createdAt: fourDaysAgoEvening,
+    title: "Tense Sprint",
+    summary: "Felt stretched thin before the weekend.",
+    mood: "anxious",
+    tags: ["walk", "work", "focus"],
+    actionItems: [],
+    transcript: "One two three.",
+  });
+
+  writeEntryFixture(journalsDir, {
+    createdAt: twoDaysAgoEvening,
+    title: "Quiet Evening Walk",
+    summary: "Slow walk around the neighborhood.",
+    mood: "reflective",
+    tags: ["walk", "night", "calm"],
+    actionItems: [],
+    transcript: "Four five six seven.",
+  });
+
+  const entryPostMidnight = writeEntryFixture(journalsDir, {
+    createdAt: postMidnightYesterday,
+    title: "Post Midnight Gratitude",
+    summary: "Wrote at 1:30am about yesterday's progress.",
+    mood: "grateful",
+    tags: ["walk", "night", "rest"],
+    actionItems: [],
+    transcript: "Eight nine ten eleven twelve.",
+  });
+
+  const serverPort = await getFreePort();
+  const cdpPort = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${serverPort}`;
+
+  let serverProc = spawn(serverBin, [], {
+    env: {
+      ...process.env,
+      JOURNALS_DIR: journalsDir,
+      BACKEND_HOST: "127.0.0.1",
+      BACKEND_PORT: String(serverPort),
+      DAY_BOUNDARY_HOUR: "4",
+    },
+    stdio: "ignore",
+  });
+
+  let chromeProc = null;
+  let cdp = null;
+
+  try {
+    await waitForHttp(`${baseUrl}/health`);
+
+    chromeProc = spawn(
+      browserPath,
+      [
+        "--headless=new",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${chromeProfileDir}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "about:blank",
+      ],
+      { stdio: "ignore" }
+    );
+
+    const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
+    const targets = await targetsRes.json();
+    const pageTarget = targets.find((item) => item.type === "page");
+    assert.ok(pageTarget?.webSocketDebuggerUrl, "Expected a CDP page target");
+
+    cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    // Emulate iPhone 14 mobile viewport (390x844)
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+
+    await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+
+    // 1. Switch to Insights tab
+    await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
+    await cdp.waitFor("!document.getElementById('panel-insights').hidden");
+    await cdp.waitFor("document.querySelectorAll('.mood-chart-point').length === 3");
+
+    // 2. Verify Streak (2 days: unwritten current Journal Day preserves yesterday's post-midnight Entry + 2 days ago)
+    const summary = await cdp.eval(`(() => ({
+      streakValue: document.getElementById('insights-streak-value').textContent,
+      streakNote: document.getElementById('insights-streak-note').textContent,
+      totalEntries: document.getElementById('insights-total-entries').textContent,
+      totalWords: document.getElementById('insights-total-words').textContent,
+      emptyHidden: document.getElementById('insights-empty').hidden,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    }))()`);
+
+    assert.equal(summary.streakValue, "2 days");
+    assert.ok(
+      summary.streakNote.includes(currentJournalDayStr),
+      `Expected streak note to include ${currentJournalDayStr}, got ${summary.streakNote}`
+    );
+    assert.equal(summary.totalEntries, "3");
+    assert.equal(summary.totalWords, "12");
+    assert.equal(summary.emptyHidden, true);
+    assert.equal(summary.overflowX, false, "Insights mobile layout should not overflow horizontally");
+
+    // 3. Verify Mood/Valence trend points in chronological order with expected Valences
+    const moodPoints = await cdp.eval(`
+      Array.from(document.querySelectorAll('.mood-chart-point')).map(el => ({
+        entryId: el.dataset.entryId,
+        mood: el.dataset.mood,
+        valence: Number(el.dataset.valence),
+        journalDay: el.dataset.journalDay,
+      }))
+    `);
+    const yesterdayJournalDayStr = formatLocalIsoDate(
+      new Date(
+        currentJournalDate.getFullYear(),
+        currentJournalDate.getMonth(),
+        currentJournalDate.getDate() - 1,
+        12,
+        0,
+        0
+      )
+    );
+    assert.equal(moodPoints.length, 3);
+    assert.equal(moodPoints[0].entryId, entryOldest.id);
+    assert.equal(moodPoints[0].mood, "anxious");
+    assert.equal(moodPoints[0].valence, -1);
+    assert.equal(moodPoints[1].mood, "reflective");
+    assert.equal(moodPoints[1].valence, 0);
+    assert.equal(moodPoints[2].entryId, entryPostMidnight.id);
+    assert.equal(moodPoints[2].mood, "grateful");
+    assert.equal(moodPoints[2].valence, 1);
+    assert.equal(moodPoints[2].journalDay, yesterdayJournalDayStr);
+
+    // 4. Verify Tag counts ordered by frequency desc, then alphabetically
+    const tagCounts = await cdp.eval(`
+      Array.from(document.querySelectorAll('.frequent-tag-button')).map(btn => ({
+        tag: btn.dataset.tag,
+        count: Number(btn.dataset.count),
+        label: btn.querySelector('.frequent-tag-count').textContent,
+      }))
+    `);
+    assert.deepEqual(tagCounts, [
+      { tag: "walk", count: 3, label: "3 entries" },
+      { tag: "night", count: 2, label: "2 entries" },
+      { tag: "calm", count: 1, label: "1 entry" },
+      { tag: "focus", count: 1, label: "1 entry" },
+      { tag: "rest", count: 1, label: "1 entry" },
+      { tag: "work", count: 1, label: "1 entry" },
+    ]);
+
+    // 5. Tapping a Tag count filters the Entries tab by that tag
+    await cdp.eval("document.querySelector('.frequent-tag-button[data-tag=\"night\"]').click()");
+    await cdp.waitFor("!document.getElementById('panel-entries').hidden && document.querySelectorAll('.entry-card').length === 2");
+
+    // 6. Returning to Insights and tapping a Mood chart point opens that Entry detail
+    await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
+    await cdp.waitFor("!document.getElementById('panel-insights').hidden");
+    await cdp.eval(`document.querySelector('.mood-chart-point[data-entry-id="${entryPostMidnight.id}"]').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    await cdp.waitFor(
+      "!document.getElementById('panel-entries').hidden && !document.getElementById('entry-detail-view').hidden && document.getElementById('detail-title').textContent === 'Post Midnight Gratitude'"
+    );
+  } finally {
+    if (cdp) cdp.close();
+    if (chromeProc) chromeProc.kill();
+    if (serverProc) serverProc.kill();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

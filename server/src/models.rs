@@ -415,6 +415,35 @@ impl EntryDetail {
     }
 }
 
+/// A single Entry's Mood positioned on the fixed Valence scale over time.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MoodPoint {
+    pub entry_id: Uuid,
+    pub journal_day: NaiveDate,
+    pub created_at: DateTime<Utc>,
+    pub title: String,
+    pub mood: Mood,
+    pub valence: i8,
+}
+
+/// Usage frequency of a Tag across active Entries.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TagCount {
+    pub tag: String,
+    pub count: usize,
+}
+
+/// Aggregated Mood trends, frequent Tags, Streak, and totals for `GET /insights`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Insights {
+    pub total_entries: usize,
+    pub total_words: usize,
+    pub current_streak: usize,
+    pub current_journal_day: NaiveDate,
+    pub mood_over_time: Vec<MoodPoint>,
+    pub frequent_tags: Vec<TagCount>,
+}
+
 /// Response body of `POST /transcribe`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TranscriptionResponse {

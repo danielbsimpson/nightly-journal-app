@@ -252,11 +252,51 @@
           <div class="section-header">
             <h1>Insights</h1>
           </div>
-          <div class="card">
-            <p class="eyebrow">Streaks &amp; Weekly Reviews</p>
-            <p class="muted-copy">
-              Streak tracking, Mood Valence trends, and Weekly Reviews will appear here once the analytics endpoints are enabled on the Rust server.
-            </p>
+
+          <p class="status-line" id="insights-status" role="status" aria-live="polite">Loading insights…</p>
+
+          <div class="insights-body" id="insights-body" hidden>
+            <div class="card insights-streak-card">
+              <p class="eyebrow">Current Streak</p>
+              <p class="insights-streak-value" id="insights-streak-value">0 days</p>
+              <p class="muted-copy" id="insights-streak-note">Consecutive Journal Days</p>
+            </div>
+
+            <div class="insights-stats-row">
+              <div class="card insights-stat-card">
+                <p class="eyebrow">Entries</p>
+                <p class="insights-stat-value" id="insights-total-entries">0</p>
+              </div>
+              <div class="card insights-stat-card">
+                <p class="eyebrow">Words</p>
+                <p class="insights-stat-value" id="insights-total-words">0</p>
+              </div>
+            </div>
+
+            <div class="card" id="insights-empty" hidden>
+              <p class="eyebrow">No Insights Yet</p>
+              <p class="muted-copy">
+                Record your first Entry to track your Streak, Mood Valence trends, and frequent Tags.
+              </p>
+            </div>
+
+            <section class="card" id="insights-mood-section" hidden aria-label="Mood and Valence over time">
+              <div class="card-header-row">
+                <p class="eyebrow">Mood &amp; Valence Trend</p>
+                <span class="insights-axis-hint" aria-hidden="true">−1 · 0 · +1</span>
+              </div>
+              <div class="mood-chart-container" id="insights-mood-chart"></div>
+              <div class="valence-legend" aria-hidden="true">
+                <span class="valence-legend-item"><span class="valence-dot" data-valence="1"></span>Positive (+1)</span>
+                <span class="valence-legend-item"><span class="valence-dot" data-valence="0"></span>Neutral (0)</span>
+                <span class="valence-legend-item"><span class="valence-dot" data-valence="-1"></span>Negative (−1)</span>
+              </div>
+            </section>
+
+            <section class="card" id="insights-tags-section" hidden aria-label="Tag counts">
+              <p class="eyebrow">Tag Counts</p>
+              <ul class="frequent-tags-list" id="insights-tags-list"></ul>
+            </section>
           </div>
         </section>
 

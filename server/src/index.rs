@@ -3,14 +3,14 @@
 //! Files in `journals/` remain the single source of truth; this index lives
 //! strictly in memory so listing and filtering Entries never re-reads every file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
 use crate::journal::{journal_day_for, load_all_entries};
-use crate::models::{Entry, EntryMetadata, Mood};
+use crate::models::{Entry, EntryMetadata, Insights, Mood, MoodPoint, TagCount};
 
 #[derive(Debug, Clone)]
 struct IndexedEntry {
@@ -22,6 +22,7 @@ struct IndexedEntry {
     mood: Mood,
     tags: Vec<String>,
     audio_duration_seconds: f64,
+    word_count: usize,
 }
 
 impl IndexedEntry {
@@ -35,6 +36,7 @@ impl IndexedEntry {
             mood: entry.mood,
             tags: entry.tags.clone(),
             audio_duration_seconds: entry.audio_duration_seconds,
+            word_count: entry.raw_transcript.split_whitespace().count(),
         }
     }
 
@@ -133,8 +135,8 @@ impl EntryIndex {
             .collect()
     }
 
-    /// Return unique Tags across active Entries, most frequent first, then alphabetically.
-    pub fn list_tags(&self) -> Vec<String> {
+    /// Return Tag usage counts across active Entries, most frequent first, then alphabetically.
+    fn sorted_tag_counts(&self) -> Vec<TagCount> {
         let mut counts: HashMap<&str, usize> = HashMap::new();
         for entry in self.entries.values() {
             for tag in &entry.tags {
@@ -143,6 +145,83 @@ impl EntryIndex {
         }
         let mut pairs: Vec<(&str, usize)> = counts.into_iter().collect();
         pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        pairs.into_iter().map(|(tag, _)| tag.to_string()).collect()
+        pairs
+            .into_iter()
+            .map(|(tag, count)| TagCount {
+                tag: tag.to_string(),
+                count,
+            })
+            .collect()
     }
+
+    /// Return unique Tags across active Entries, most frequent first, then alphabetically.
+    pub fn list_tags(&self) -> Vec<String> {
+        self.sorted_tag_counts()
+            .into_iter()
+            .map(|item| item.tag)
+            .collect()
+    }
+
+    /// Compute Mood over time, frequent Tags, totals, and Streak from the in-memory index.
+    pub fn insights(&self, day_boundary_hour: u32, now: DateTime<Utc>) -> Insights {
+        let current_journal_day = journal_day_for(now, day_boundary_hour);
+
+        let mut chronological: Vec<&IndexedEntry> = self.entries.values().collect();
+        chronological.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.to_string().cmp(&b.id.to_string()))
+        });
+
+        let mut mood_over_time = Vec::with_capacity(chronological.len());
+        let mut journal_days = HashSet::new();
+        let mut total_words = 0usize;
+
+        for item in &chronological {
+            let entry_day = journal_day_for(item.created_at, day_boundary_hour);
+            journal_days.insert(entry_day);
+            total_words += item.word_count;
+            mood_over_time.push(MoodPoint {
+                entry_id: item.id,
+                journal_day: entry_day,
+                created_at: item.created_at,
+                title: item.title.clone(),
+                mood: item.mood,
+                valence: item.mood.valence(),
+            });
+        }
+
+        Insights {
+            total_entries: chronological.len(),
+            total_words,
+            current_streak: compute_streak(&journal_days, current_journal_day),
+            current_journal_day,
+            mood_over_time,
+            frequent_tags: self.sorted_tag_counts(),
+        }
+    }
+}
+
+/// Count consecutive Journal Days with Entries, preserving an active Streak
+/// while the current Journal Day has not yet ended unwritten.
+fn compute_streak(journal_days: &HashSet<NaiveDate>, current_journal_day: NaiveDate) -> usize {
+    let mut cursor = if journal_days.contains(&current_journal_day) {
+        current_journal_day
+    } else if let Some(yesterday) = current_journal_day.pred_opt()
+        && journal_days.contains(&yesterday)
+    {
+        yesterday
+    } else {
+        return 0;
+    };
+
+    let mut streak = 0usize;
+    while journal_days.contains(&cursor) {
+        streak += 1;
+        match cursor.pred_opt() {
+            Some(prev) => cursor = prev,
+            None => break,
+        }
+    }
+    streak
 }

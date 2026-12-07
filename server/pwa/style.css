@@ -662,6 +662,198 @@ textarea {
   color: var(--muted);
 }
 
+/* Insights Tab */
+.insights-streak-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.insights-streak-value {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--accent-bright);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.insights-stats-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.insights-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.insights-stat-value {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.insights-axis-hint {
+  font-size: 11px;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.mood-chart-container {
+  margin-top: 8px;
+  width: 100%;
+  overflow: hidden;
+}
+
+.mood-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.mood-chart-gridline {
+  stroke: rgb(236 229 218 / 12%);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.mood-chart-gridline--zero {
+  stroke: rgb(236 229 218 / 24%);
+  stroke-dasharray: none;
+}
+
+.mood-chart-axis-label {
+  fill: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mood-chart-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.7;
+}
+
+.mood-chart-point {
+  cursor: pointer;
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+
+.mood-chart-point[data-valence="1"] {
+  fill: var(--success);
+}
+
+.mood-chart-point[data-valence="0"] {
+  fill: var(--accent-bright);
+}
+
+.mood-chart-point[data-valence="-1"] {
+  fill: var(--danger);
+}
+
+.valence-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.valence-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.valence-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.valence-dot[data-valence="1"] {
+  background: var(--success);
+}
+
+.valence-dot[data-valence="0"] {
+  background: var(--accent-bright);
+}
+
+.valence-dot[data-valence="-1"] {
+  background: var(--danger);
+}
+
+.frequent-tags-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.frequent-tag-button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(76px, auto) 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  min-height: 40px;
+}
+
+.frequent-tag-button:active {
+  border-color: var(--accent);
+}
+
+.frequent-tag-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.frequent-tag-bar-track {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 8%);
+  overflow: hidden;
+}
+
+.frequent-tag-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.frequent-tag-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Mobile Bottom Tab Bar with iOS Safe-Area Inset */
 .bottom-tab-bar {
   position: fixed;
