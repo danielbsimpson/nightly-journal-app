@@ -3,11 +3,14 @@
 use std::io;
 use std::sync::{Arc, RwLock};
 
+use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::multipart::{Multipart, MultipartRejection};
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -32,6 +35,7 @@ use crate::prompts::DEFAULT_PROMPTS;
 use crate::pwa::serve_pwa;
 use crate::sidecar::SidecarSupervisor;
 use crate::stt::transcribe_recording;
+use crate::tls::TlsMaterial;
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
@@ -42,6 +46,7 @@ pub struct AppState {
     pub supervisor: Arc<SidecarSupervisor>,
     pub http_client: reqwest::Client,
     pub clock: Clock,
+    pub tls: Arc<RwLock<Option<Arc<TlsMaterial>>>>,
 }
 
 #[derive(Serialize)]
@@ -75,12 +80,27 @@ pub fn build_app_with_clock(settings: Settings, clock: Clock) -> io::Result<Rout
 pub fn build_app_with_supervisor(
     settings: Settings,
 ) -> io::Result<(Router, Arc<SidecarSupervisor>)> {
-    build_app_with_supervisor_and_clock(settings, Arc::new(Utc::now))
+    build_app_with_supervisor_clock_and_tls(settings, Arc::new(Utc::now), None)
+}
+
+pub fn build_app_with_supervisor_and_tls(
+    settings: Settings,
+    tls: Option<Arc<TlsMaterial>>,
+) -> io::Result<(Router, Arc<SidecarSupervisor>)> {
+    build_app_with_supervisor_clock_and_tls(settings, Arc::new(Utc::now), tls)
 }
 
 pub fn build_app_with_supervisor_and_clock(
     settings: Settings,
     clock: Clock,
+) -> io::Result<(Router, Arc<SidecarSupervisor>)> {
+    build_app_with_supervisor_clock_and_tls(settings, clock, None)
+}
+
+pub fn build_app_with_supervisor_clock_and_tls(
+    settings: Settings,
+    clock: Clock,
+    tls: Option<Arc<TlsMaterial>>,
 ) -> io::Result<(Router, Arc<SidecarSupervisor>)> {
     initialize_journal_directories(&settings.journals_dir)?;
     let mut index = EntryIndex::new();
@@ -105,10 +125,13 @@ pub fn build_app_with_supervisor_and_clock(
         supervisor: Arc::clone(&supervisor),
         http_client,
         clock,
+        tls: Arc::new(RwLock::new(tls)),
     });
 
     let router = Router::new()
         .route("/health", get(health))
+        .route("/setup/ca.mobileconfig", get(download_ca_mobileconfig))
+        .route("/setup/ca.crt", get(download_ca_cert))
         .route("/prompts", get(list_prompts))
         .route("/tags", get(list_tags))
         .route("/insights", get(get_insights))
@@ -124,6 +147,7 @@ pub fn build_app_with_supervisor_and_clock(
         )
         .route("/entries/{entry_id}/reprocess", post(reprocess_entry))
         .fallback(serve_pwa)
+        .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(max_body))
         .with_state(state);
 
@@ -159,6 +183,130 @@ fn map_json_rejection(rejection: JsonRejection) -> ApiError {
 
 fn map_uuid_path_rejection(_rejection: PathRejection) -> ApiError {
     ApiError::validation(vec![FieldError::new("entry_id", "Must be a valid UUID.")])
+}
+
+fn resolve_tls_material(state: &AppState) -> Result<Arc<TlsMaterial>, ApiError> {
+    if let Some(existing) = state.tls.read().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(existing);
+    }
+
+    let loaded = Arc::new(
+        TlsMaterial::load_or_generate(&state.settings.tls_cert_dir, &state.settings.mdns_hostname)
+            .map_err(|err| {
+                error!("Could not load or generate local Root CA material: {err}");
+                ApiError::internal("Local Root CA certificate is unavailable.")
+            })?,
+    );
+
+    let mut guard = state.tls.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.clone() {
+        return Ok(existing);
+    }
+    *guard = Some(Arc::clone(&loaded));
+    Ok(loaded)
+}
+
+async fn download_ca_mobileconfig(
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, ApiError> {
+    let tls = resolve_tls_material(&state)?;
+    let profile = tls.ios_mobileconfig();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-apple-aspen-config")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"nightly-journal-ca.mobileconfig\"",
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(profile))
+        .map_err(|_| ApiError::internal("Could not build CA profile response."))
+}
+
+async fn download_ca_cert(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
+    let tls = resolve_tls_material(&state)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-x509-ca-cert")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"nightly-journal-ca.crt\"",
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(tls.ca_cert_pem().to_string()))
+        .map_err(|_| ApiError::internal("Could not build CA certificate response."))
+}
+
+fn is_allowed_cors_origin(origin: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(raw_host) = parsed.host_str() else {
+        return false;
+    };
+    let unbracketed = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw_host);
+
+    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let octets = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    // Tailscale CGNAT range 100.64.0.0/10
+                    || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+            }
+            std::net::IpAddr::V6(v6) => v6.is_loopback(),
+        };
+    }
+
+    let domain = unbracketed.trim_end_matches('.').to_ascii_lowercase();
+    domain == "localhost" || domain.ends_with(".local") || domain.ends_with(".ts.net")
+}
+
+fn attach_cors_headers(headers: &mut axum::http::HeaderMap, origin_val: HeaderValue) {
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_val);
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+        HeaderValue::from_static("true"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+}
+
+async fn cors_middleware(req: Request, next: Next) -> Response {
+    let allowed_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .filter(|val| val.to_str().is_ok_and(is_allowed_cors_origin))
+        .cloned();
+
+    if req.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        if let Some(origin_val) = allowed_origin {
+            let headers = resp.headers_mut();
+            attach_cors_headers(headers, origin_val);
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, PATCH, DELETE, OPTIONS"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Content-Type, Authorization"),
+            );
+        }
+        return resp;
+    }
+
+    let mut resp = next.run(req).await;
+    if let Some(origin_val) = allowed_origin {
+        attach_cors_headers(resp.headers_mut(), origin_val);
+    }
+    resp
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {

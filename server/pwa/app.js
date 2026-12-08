@@ -18,10 +18,12 @@ const MOODS = [
 ];
 
 const MAX_RECORDING_SECONDS = 600;
+const SERVER_URL_STORAGE_KEY = "nightly_journal_server_url";
 
 const state = {
   activeTab: "entries",
   online: true,
+  serverBaseUrl: "",
   health: null,
   query: "",
   selectedMood: "",
@@ -142,7 +144,114 @@ const els = {
   healthOverall: document.getElementById("health-overall"),
   healthTranscription: document.getElementById("health-transcription"),
   healthProcessing: document.getElementById("health-processing"),
+
+  activeServerUrl: document.getElementById("active-server-url"),
+  serverUrlForm: document.getElementById("server-url-form"),
+  serverUrlInput: document.getElementById("server-url-input"),
+  serverUrlError: document.getElementById("server-url-error"),
+  serverUrlStatus: document.getElementById("server-url-status"),
+  resetServerUrlBtn: document.getElementById("reset-server-url-btn"),
+  caProfileDownloadLink: document.getElementById("ca-profile-download-link"),
 };
+
+function normalizeServerBaseUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) {
+    return "";
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Enter a valid http:// or https:// server URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Server URL must start with http:// or https://.");
+  }
+  if (!parsed.host) {
+    throw new Error("Server URL must include a hostname.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Server URL must not contain embedded credentials.");
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${cleanPath}`;
+}
+
+function loadServerUrlOverride() {
+  try {
+    const saved = localStorage.getItem(SERVER_URL_STORAGE_KEY);
+    if (!saved) {
+      state.serverBaseUrl = "";
+      return;
+    }
+    state.serverBaseUrl = normalizeServerBaseUrl(saved);
+  } catch {
+    state.serverBaseUrl = "";
+  }
+}
+
+function persistServerUrlOverride(normalizedUrl) {
+  try {
+    if (normalizedUrl) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, normalizedUrl);
+    } else {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage failures (e.g. private browsing restrictions)
+  }
+  state.serverBaseUrl = normalizedUrl;
+}
+
+function apiUrl(path) {
+  return state.serverBaseUrl ? `${state.serverBaseUrl}${path}` : path;
+}
+
+function renderServerUrlSettings() {
+  if (!els.activeServerUrl) return;
+  els.activeServerUrl.textContent = state.serverBaseUrl || window.location.origin;
+  els.serverUrlInput.value = state.serverBaseUrl;
+  els.resetServerUrlBtn.hidden = !state.serverBaseUrl;
+  if (els.caProfileDownloadLink) {
+    els.caProfileDownloadLink.setAttribute(
+      "href",
+      apiUrl("/setup/ca.mobileconfig")
+    );
+  }
+}
+
+function handleServerUrlSubmit(event) {
+  event.preventDefault();
+  els.serverUrlError.hidden = true;
+  els.serverUrlStatus.hidden = true;
+
+  let normalized;
+  try {
+    normalized = normalizeServerBaseUrl(els.serverUrlInput.value);
+  } catch (err) {
+    els.serverUrlError.textContent = err.message;
+    els.serverUrlError.hidden = false;
+    return;
+  }
+
+  persistServerUrlOverride(normalized);
+  renderServerUrlSettings();
+  els.serverUrlStatus.textContent = normalized
+    ? `Saved server URL override: ${normalized}`
+    : "Using default server origin.";
+  els.serverUrlStatus.hidden = false;
+  refreshAll();
+}
+
+function handleServerUrlReset() {
+  els.serverUrlError.hidden = true;
+  persistServerUrlOverride("");
+  renderServerUrlSettings();
+  els.serverUrlStatus.textContent = "Reset to default server origin.";
+  els.serverUrlStatus.hidden = false;
+  refreshAll();
+}
 
 function setOnlineStatus(isOnline) {
   const wasOffline = !state.online;
@@ -163,8 +272,9 @@ async function apiFetch(path, options = {}) {
   try {
     const isFormData =
       typeof FormData !== "undefined" && options.body instanceof FormData;
-    const response = await fetch(path, {
+    const response = await fetch(apiUrl(path), {
       cache: "no-store",
+      credentials: "include",
       ...options,
       headers: {
         ...(options.body && !isFormData
@@ -1219,6 +1329,13 @@ function bindEvents() {
 
   els.offlineRetryBtn.addEventListener("click", refreshAll);
 
+  if (els.serverUrlForm) {
+    els.serverUrlForm.addEventListener("submit", handleServerUrlSubmit);
+  }
+  if (els.resetServerUrlBtn) {
+    els.resetServerUrlBtn.addEventListener("click", handleServerUrlReset);
+  }
+
   window.addEventListener("offline", () => setOnlineStatus(false));
   window.addEventListener("online", refreshAll);
 }
@@ -1234,6 +1351,8 @@ async function refreshAll() {
 }
 
 function init() {
+  loadServerUrlOverride();
+  renderServerUrlSettings();
   renderMoodFilterBar();
   bindEvents();
   refreshAll();

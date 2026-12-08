@@ -239,6 +239,8 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
       BACKEND_HOST: "127.0.0.1",
       BACKEND_PORT: String(serverPort),
       DAY_BOUNDARY_HOUR: "4",
+      TLS_ENABLED: "false",
+      MDNS_ENABLED: "false",
     },
     stdio: "ignore",
   });
@@ -529,6 +531,8 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
       BACKEND_HOST: "127.0.0.1",
       BACKEND_PORT: String(serverPort),
       DAY_BOUNDARY_HOUR: "4",
+      TLS_ENABLED: "false",
+      MDNS_ENABLED: "false",
       WHISPER_SERVER_URL: whisperMock.url,
       LLAMA_SERVER_URL: llamaMock.url,
     },
@@ -769,6 +773,8 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
       BACKEND_HOST: "127.0.0.1",
       BACKEND_PORT: String(serverPort),
       DAY_BOUNDARY_HOUR: "4",
+      TLS_ENABLED: "false",
+      MDNS_ENABLED: "false",
     },
     stdio: "ignore",
   });
@@ -899,6 +905,184 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
     if (cdp) cdp.close();
     if (chromeProc) chromeProc.kill();
     if (serverProc) serverProc.kill();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("iOS PWA mobile acceptance: Settings manual server URL override persists without storing Entries or Recordings", async (t) => {
+  const browserPath = findBrowser();
+  if (!browserPath) {
+    t.skip("No Chrome/Edge browser found on this machine.");
+    return;
+  }
+
+  const serverBin = findServerBinary();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nightly-pwa-url-override-"));
+  const journalsDirA = path.join(tempRoot, "journals-a");
+  const journalsDirB = path.join(tempRoot, "journals-b");
+  const certsDirA = path.join(tempRoot, "certs-a");
+  const certsDirB = path.join(tempRoot, "certs-b");
+  const chromeProfileDir = path.join(tempRoot, "chrome-profile");
+  fs.mkdirSync(journalsDirA, { recursive: true });
+  fs.mkdirSync(journalsDirB, { recursive: true });
+  fs.mkdirSync(chromeProfileDir, { recursive: true });
+
+  writeEntryFixture(journalsDirA, {
+    createdAt: new Date(2026, 4, 10, 21, 0, 0),
+    title: "Primary Laptop Entry",
+    summary: "Served from the default origin.",
+    mood: "reflective",
+    tags: ["home", "lan", "local"],
+    actionItems: [],
+    transcript: "Transcript on primary server.",
+  });
+
+  writeEntryFixture(journalsDirB, {
+    createdAt: new Date(2026, 4, 10, 22, 0, 0),
+    title: "Tailscale Override Entry",
+    summary: "Served from the manually configured server URL override.",
+    mood: "hopeful",
+    tags: ["tailscale", "remote", "override"],
+    actionItems: [],
+    transcript: "Transcript on override server.",
+  });
+
+  const portA = await getFreePort();
+  const portB = await getFreePort();
+  const cdpPort = await getFreePort();
+  const baseUrlA = `http://127.0.0.1:${portA}`;
+  const baseUrlB = `http://127.0.0.1:${portB}`;
+
+  let serverA = spawn(serverBin, [], {
+    env: {
+      ...process.env,
+      JOURNALS_DIR: journalsDirA,
+      TLS_CERT_DIR: certsDirA,
+      BACKEND_HOST: "127.0.0.1",
+      BACKEND_PORT: String(portA),
+      TLS_ENABLED: "false",
+      MDNS_ENABLED: "false",
+    },
+    stdio: "ignore",
+  });
+
+  let serverB = spawn(serverBin, [], {
+    env: {
+      ...process.env,
+      JOURNALS_DIR: journalsDirB,
+      TLS_CERT_DIR: certsDirB,
+      BACKEND_HOST: "127.0.0.1",
+      BACKEND_PORT: String(portB),
+      TLS_ENABLED: "false",
+      MDNS_ENABLED: "false",
+    },
+    stdio: "ignore",
+  });
+
+  let chromeProc = null;
+  let cdp = null;
+
+  try {
+    await waitForHttp(`${baseUrlA}/health`);
+    await waitForHttp(`${baseUrlB}/health`);
+
+    chromeProc = spawn(
+      browserPath,
+      [
+        "--headless=new",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${chromeProfileDir}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "about:blank",
+      ],
+      { stdio: "ignore" }
+    );
+
+    const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
+    const targets = await targetsRes.json();
+    const pageTarget = targets.find((item) => item.type === "page");
+    assert.ok(pageTarget?.webSocketDebuggerUrl, "Expected a CDP page target");
+
+    cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+
+    await cdp.send("Page.navigate", { url: `${baseUrlA}/` });
+    await cdp.waitFor("document.querySelector('.entry-card-title')?.textContent === 'Primary Laptop Entry'");
+
+    // Open Settings tab and verify CA profile link & default empty localStorage
+    await cdp.eval("document.querySelector('[data-tab=\"settings\"]').click()");
+    await cdp.waitFor("!document.getElementById('panel-settings').hidden");
+
+    const initialSettings = await cdp.eval(`(() => ({
+      activeUrl: document.getElementById('active-server-url')?.textContent,
+      caHref: document.getElementById('ca-profile-download-link')?.getAttribute('href'),
+      localStorageKeys: Object.keys(localStorage),
+    }))()`);
+    assert.equal(initialSettings.activeUrl, baseUrlA);
+    assert.equal(initialSettings.caHref, "/setup/ca.mobileconfig");
+    assert.deepEqual(initialSettings.localStorageKeys, []);
+
+    // Reject invalid URL scheme
+    await cdp.eval(`(() => {
+      document.getElementById('server-url-input').value = 'ftp://invalid.local';
+      document.getElementById('server-url-form').requestSubmit();
+    })()`);
+    await cdp.waitFor("!document.getElementById('server-url-error').hidden");
+    assert.equal(await cdp.eval("localStorage.length"), 0);
+
+    // Save valid manual server URL override (with trailing slash to verify normalization)
+    await cdp.eval(`(() => {
+      document.getElementById('server-url-input').value = '${baseUrlB}/';
+      document.getElementById('server-url-form').requestSubmit();
+    })()`);
+    await cdp.waitFor(`document.getElementById('active-server-url').textContent === '${baseUrlB}'`);
+
+    // Switch to Entries tab -> should now show Entry from Server B
+    await cdp.eval("document.querySelector('[data-tab=\"entries\"]').click()");
+    await cdp.waitFor("document.querySelector('.entry-card-title')?.textContent === 'Tailscale Override Entry'");
+
+    // Verify localStorage contains ONLY the server URL override key and zero Entry/Recording data
+    const storageAfterSave = await cdp.eval(`(async () => ({
+      keys: Object.keys(localStorage),
+      storedUrl: localStorage.getItem('nightly_journal_server_url'),
+      sessionStorageKeys: sessionStorage.length,
+      indexedDbCount: indexedDB.databases ? (await indexedDB.databases()).length : 0,
+      cacheCount: 'caches' in window ? (await caches.keys()).length : 0,
+    }))()`);
+    assert.deepEqual(storageAfterSave.keys, ["nightly_journal_server_url"]);
+    assert.equal(storageAfterSave.storedUrl, baseUrlB);
+    assert.equal(storageAfterSave.sessionStorageKeys, 0);
+    assert.equal(storageAfterSave.indexedDbCount, 0);
+    assert.equal(storageAfterSave.cacheCount, 0);
+
+    // Reload page -> override persists and still loads from Server B
+    await cdp.send("Page.reload", { ignoreCache: true });
+    await cdp.waitFor("document.querySelector('.entry-card-title')?.textContent === 'Tailscale Override Entry'");
+
+    // Reset override -> clears localStorage and restores Server A
+    await cdp.eval("document.querySelector('[data-tab=\"settings\"]').click()");
+    await cdp.waitFor("!document.getElementById('reset-server-url-btn').hidden");
+    await cdp.eval("document.getElementById('reset-server-url-btn').click()");
+    await cdp.waitFor(`document.getElementById('active-server-url').textContent === '${baseUrlA}'`);
+    assert.equal(await cdp.eval("localStorage.length"), 0);
+
+    await cdp.eval("document.querySelector('[data-tab=\"entries\"]').click()");
+    await cdp.waitFor("document.querySelector('.entry-card-title')?.textContent === 'Primary Laptop Entry'");
+  } finally {
+    if (cdp) cdp.close();
+    if (chromeProc) chromeProc.kill();
+    if (serverA) serverA.kill();
+    if (serverB) serverB.kill();
     await new Promise((r) => setTimeout(r, 200));
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

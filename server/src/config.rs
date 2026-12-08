@@ -59,6 +59,15 @@ pub struct Settings {
     pub sidecar_restart_initial_backoff_ms: u64,
     pub sidecar_restart_max_backoff_ms: u64,
     pub sidecar_max_restarts: u32,
+
+    // TLS / Local Root CA
+    pub tls_enabled: bool,
+    pub tls_cert_dir: PathBuf,
+
+    // mDNS .local discovery
+    pub mdns_enabled: bool,
+    pub mdns_hostname: String,
+    pub mdns_service_name: String,
 }
 
 impl Default for Settings {
@@ -91,6 +100,13 @@ impl Default for Settings {
             sidecar_restart_initial_backoff_ms: 500,
             sidecar_restart_max_backoff_ms: 30_000,
             sidecar_max_restarts: 5,
+
+            tls_enabled: true,
+            tls_cert_dir: PathBuf::from("./certs"),
+
+            mdns_enabled: true,
+            mdns_hostname: "nightly-journal.local".to_string(),
+            mdns_service_name: "Nightly Journal".to_string(),
         }
     }
 }
@@ -320,7 +336,46 @@ impl Settings {
             }
         }
 
+        if let Ok(val) = env::var("TLS_ENABLED") {
+            settings.tls_enabled = parse_bool("TLS_ENABLED", &val)?;
+        }
+
+        if let Ok(val) = env::var("TLS_CERT_DIR") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                settings.tls_cert_dir = PathBuf::from(trimmed);
+            }
+        }
+
+        if let Ok(val) = env::var("MDNS_ENABLED") {
+            settings.mdns_enabled = parse_bool("MDNS_ENABLED", &val)?;
+        }
+
+        if let Ok(val) = env::var("MDNS_HOSTNAME") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                settings.mdns_hostname = trimmed.to_string();
+            }
+        }
+
+        if let Ok(val) = env::var("MDNS_SERVICE_NAME") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                settings.mdns_service_name = trimmed.to_string();
+            }
+        }
+
         Ok(settings)
+    }
+}
+
+fn parse_bool(name: &str, raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        other => Err(format!(
+            "{name} must be a boolean (true/false), got '{other}'"
+        )),
     }
 }
 

@@ -314,6 +314,50 @@
             </dl>
           </div>
           <div class="card">
+            <p class="eyebrow">Server Connection</p>
+            <p class="muted-copy">
+              Active server: <code class="inline-code" id="active-server-url"></code>
+            </p>
+            <form id="server-url-form" class="edit-form server-url-form" novalidate>
+              <div class="field-group">
+                <label for="server-url-input">Server Base URL Override (optional)</label>
+                <input
+                  id="server-url-input"
+                  name="server_url"
+                  type="url"
+                  inputmode="url"
+                  placeholder="https://my-laptop.tailnet.ts.net:8000"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+              </div>
+              <p class="muted-copy">
+                Leave blank to use this page's origin, or set a manual URL (for example, Tailscale) without changing the server.
+              </p>
+              <p class="error-banner" id="server-url-error" role="alert" hidden></p>
+              <p class="status-line" id="server-url-status" role="status" aria-live="polite" hidden></p>
+              <div class="edit-form-actions">
+                <button type="submit" class="btn-primary" id="save-server-url-btn">Save URL</button>
+                <button type="button" class="btn-secondary" id="reset-server-url-btn" hidden>Reset to default</button>
+              </div>
+            </form>
+          </div>
+          <div class="card">
+            <p class="eyebrow">iOS HTTPS Certificate</p>
+            <p class="muted-copy">
+              Install and trust your laptop's local Root CA once on iOS for warning-free HTTPS, microphone access, and Home Screen PWA support.
+            </p>
+            <div class="settings-card-actions">
+              <a
+                id="ca-profile-download-link"
+                class="btn-secondary btn-link"
+                href="/setup/ca.mobileconfig"
+              >
+                Download iOS CA Profile
+              </a>
+            </div>
+          </div>
+          <div class="card">
             <p class="eyebrow">Privacy Guarantee</p>
             <p class="muted-copy">
               All Entries live strictly on your laptop. This PWA stores no Entries or Recordings in browser storage.
