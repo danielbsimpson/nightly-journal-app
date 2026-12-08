@@ -577,7 +577,9 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
     });
 
     await cdp.send("Page.navigate", { url: `${baseUrl}/` });
-    await cdp.waitFor("document.getElementById('offline-banner').hidden === true");
+    await cdp.waitFor(
+      "document.getElementById('offline-banner').hidden === true && document.getElementById('mood-filter-bar')?.children.length > 0"
+    );
 
     // 1. Switch to Record tab and verify recording is enabled even while LLM is unavailable (ADR-0003)
     await cdp.eval("document.querySelector('[data-tab=\"record\"]').click()");
@@ -1299,6 +1301,123 @@ test("iOS PWA mobile acceptance: Weekly Reviews toggle, sync, outdated on Entry 
     if (chromeProc) chromeProc.kill();
     if (serverProc) serverProc.kill();
     mockLlama.close();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("localhost admin UI generates QR pairing code, PWA handles ?pair= onboarding, and revocation works", async (t) => {
+  const browserPath = findBrowser();
+  if (!browserPath) {
+    t.skip("No Chrome/Edge browser found on this machine.");
+    return;
+  }
+
+  const serverBin = findServerBinary();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nightly-pwa-pairing-"));
+  const journalsDir = path.join(tempRoot, "journals");
+  const chromeProfileDir = path.join(tempRoot, "chrome-profile");
+  fs.mkdirSync(journalsDir, { recursive: true });
+  fs.mkdirSync(chromeProfileDir, { recursive: true });
+
+  const port = await getFreePort();
+  const cdpPort = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  let serverProc = null;
+  let chromeProc = null;
+  let cdp = null;
+
+  try {
+    serverProc = spawn(serverBin, [], {
+      env: {
+        ...process.env,
+        JOURNALS_DIR: journalsDir,
+        BACKEND_HOST: "127.0.0.1",
+        BACKEND_PORT: String(port),
+        TLS_ENABLED: "false",
+        MDNS_ENABLED: "false",
+        WHISPER_SERVER_URL: "http://127.0.0.1:1",
+        LLAMA_SERVER_URL: "http://127.0.0.1:1",
+      },
+      stdio: "ignore",
+    });
+
+    await waitForHttp(`${baseUrl}/health`);
+
+    chromeProc = spawn(
+      browserPath,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${chromeProfileDir}`,
+        "about:blank",
+      ],
+      { stdio: "ignore" }
+    );
+
+    await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`);
+    const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+    const pageTarget = targets.find((item) => item.type === "page");
+    assert.ok(pageTarget, "Expected a Chrome page target");
+
+    cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    // 1. Open localhost admin UI and generate a one-time QR pairing code
+    await cdp.send("Page.navigate", { url: `${baseUrl}/admin` });
+    await cdp.waitFor("document.getElementById('status-mdns')?.textContent.includes('nightly-journal.local')");
+    assert.equal(
+      await cdp.eval("document.getElementById('ca-mobileconfig-link')?.getAttribute('href')"),
+      "/setup/ca.mobileconfig"
+    );
+
+    await cdp.eval(`(() => {
+      document.getElementById('device-label-input').value = 'Test iPhone';
+      document.getElementById('pair-form').requestSubmit();
+    })()`);
+    await cdp.waitFor("!document.getElementById('qr-panel').hidden && Boolean(document.querySelector('#qr-svg-container svg'))");
+
+    const pairingUrl = await cdp.eval("document.getElementById('qr-pairing-url').textContent");
+    const parsedUrl = new URL(pairingUrl);
+    const pairToken = parsedUrl.searchParams.get("pair");
+    assert.ok(pairToken && pairToken.length > 20, `Expected pairing token in URL: ${pairingUrl}`);
+
+    // 2. Navigate PWA to /?pair=<token> -> exchanges token, strips ?pair= from URL, shows journal app
+    await cdp.send("Page.navigate", { url: `${baseUrl}/?pair=${encodeURIComponent(pairToken)}` });
+    await cdp.waitFor(
+      "window.location.search === '' && !document.getElementById('app-main').hidden && document.getElementById('auth-gate').hidden && document.getElementById('connection-label')?.textContent === 'Laptop online'"
+    );
+    const currentSearch = await cdp.eval("window.location.search");
+    assert.equal(currentSearch, "", "Expected ?pair= query parameter to be stripped from URL");
+
+    // 3. Reusing the same ?pair=<token> shows the pairing gate with an error message
+    await cdp.send("Page.navigate", { url: `${baseUrl}/?pair=${encodeURIComponent(pairToken)}` });
+    await cdp.waitFor("!document.getElementById('auth-gate').hidden && !document.getElementById('auth-gate-error').hidden");
+    const reuseErr = await cdp.eval("document.getElementById('auth-gate-error').textContent");
+    assert.match(reuseErr, /invalid|already used|expired/i);
+
+    // 4. Return to localhost /admin -> see 'Test iPhone' listed and revoke it
+    await cdp.send("Page.navigate", { url: `${baseUrl}/admin` });
+    await cdp.waitFor("document.querySelectorAll('.device-row').length === 1");
+    assert.equal(
+      await cdp.eval("document.querySelector('.device-label')?.textContent"),
+      "Test iPhone"
+    );
+
+    await cdp.eval("document.querySelector('.device-row .btn-danger').click()");
+    await cdp.waitFor("document.querySelectorAll('.device-row').length === 0");
+    assert.match(
+      await cdp.eval("document.getElementById('devices-summary').textContent"),
+      /No devices/i
+    );
+  } finally {
+    if (cdp) cdp.close();
+    if (chromeProc) chromeProc.kill();
+    if (serverProc) serverProc.kill();
     await new Promise((r) => setTimeout(r, 200));
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

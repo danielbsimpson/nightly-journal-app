@@ -36,6 +36,57 @@
         <button type="button" class="btn-secondary" id="offline-retry-btn">Retry</button>
       </div>
 
+      <section class="auth-gate" id="auth-gate" hidden aria-label="Device pairing">
+        <div class="card auth-gate-card">
+          <p class="eyebrow">Device Pairing Required</p>
+          <h1 id="auth-gate-title">Pair this device</h1>
+          <p class="muted-copy" id="auth-gate-copy">
+            Open your laptop's localhost admin page (<code class="inline-code">/admin</code>), generate a one-time QR code, and scan it with your iPhone — or enter the pairing code below.
+          </p>
+          <p class="error-banner" id="auth-gate-error" role="alert" hidden></p>
+          <p class="status-line" id="auth-gate-status" role="status" aria-live="polite" hidden></p>
+          <form id="pairing-form" class="edit-form" novalidate>
+            <div class="field-group">
+              <label for="pairing-token-input">One-time pairing code</label>
+              <input
+                id="pairing-token-input"
+                name="token"
+                type="text"
+                placeholder="Paste pairing code from laptop"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                required
+              >
+            </div>
+            <div class="field-group">
+              <label for="pairing-label-input">Device label (optional)</label>
+              <input
+                id="pairing-label-input"
+                name="label"
+                type="text"
+                maxlength="80"
+                placeholder="e.g. Daniel's iPhone"
+                autocomplete="off"
+              >
+            </div>
+            <div class="edit-form-actions">
+              <button type="submit" class="btn-primary" id="pairing-submit-btn">Pair device</button>
+              <button type="button" class="btn-secondary" id="auth-recheck-btn">Check session</button>
+            </div>
+          </form>
+          <div class="settings-card-actions">
+            <a
+              id="auth-ca-profile-link"
+              class="btn-secondary btn-link"
+              href="/setup/ca.mobileconfig"
+            >
+              Download iOS CA Profile
+            </a>
+          </div>
+        </div>
+      </section>
+
       <main class="app-main" id="app-main">
         <!-- Entries Tab -->
         <section class="tab-panel" id="panel-entries" data-tab-panel="entries" aria-label="Entries archive">
@@ -387,6 +438,20 @@
               </a>
             </div>
           </div>
+          <div class="card" id="device-session-card">
+            <p class="eyebrow">Device Session</p>
+            <p class="muted-copy" id="device-session-copy">Checking session…</p>
+            <div class="settings-card-actions">
+              <a
+                id="open-admin-ui-link"
+                class="btn-secondary btn-link"
+                href="/admin"
+                hidden
+              >
+                Open Laptop Admin UI
+              </a>
+            </div>
+          </div>
           <div class="card">
             <p class="eyebrow">Privacy Guarantee</p>
             <p class="muted-copy">
@@ -396,7 +461,7 @@
         </section>
       </main>
 
-      <nav class="bottom-tab-bar" aria-label="Primary navigation">
+      <nav class="bottom-tab-bar" id="bottom-tab-bar" aria-label="Primary navigation">
         <button type="button" class="tab-btn is-active" data-tab="entries" aria-current="page">
           <span class="tab-icon" aria-hidden="true">☰</span>
           <span class="tab-label">Entries</span>

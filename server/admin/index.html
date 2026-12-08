@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Nightly Journal — Laptop Admin</title>
+    <style>
+      :root {
+        --bg: #0f141b;
+        --surface: #171f29;
+        --surface-alt: #1e2835;
+        --border: #2a3646;
+        --text: #edf2f7;
+        --muted: #9aa7b8;
+        --accent: #6aa9ff;
+        --accent-strong: #3d8bff;
+        --ok: #3ddc97;
+        --warn: #f5b942;
+        --danger: #ff6b6b;
+        --radius: 12px;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+      .shell {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 28px 20px 64px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 24px;
+        flex-wrap: wrap;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .brand-mark {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        background: linear-gradient(135deg, #3d8bff, #6aa9ff);
+        color: #09111d;
+        font-weight: 700;
+        display: grid;
+        place-items: center;
+        font-size: 18px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 600;
+      }
+      .subtitle {
+        margin: 2px 0 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--surface-alt);
+        border: 1px solid var(--border);
+        color: var(--muted);
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--muted);
+      }
+      .dot.ok { background: var(--ok); }
+      .dot.warn { background: var(--warn); }
+      .dot.err { background: var(--danger); }
+      .grid {
+        display: grid;
+        gap: 18px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 20px;
+      }
+      .card h2 {
+        margin: 0 0 8px;
+        font-size: 15px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 14px;
+        margin: 0 0 14px;
+      }
+      .status-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 12px;
+        margin: 0;
+      }
+      .status-item {
+        background: var(--surface-alt);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 14px;
+      }
+      .status-item dt {
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      .status-item dd {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+        word-break: break-word;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        align-items: flex-end;
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        flex: 1 1 220px;
+      }
+      label {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      input[type="text"], input[type="url"] {
+        background: var(--surface-alt);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        color: var(--text);
+        padding: 10px 12px;
+        font-size: 14px;
+      }
+      input:focus {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+      }
+      button, .btn-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        border-radius: 8px;
+        padding: 10px 15px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        border: 1px solid transparent;
+      }
+      .btn-primary {
+        background: var(--accent-strong);
+        color: #ffffff;
+      }
+      .btn-primary:hover { filter: brightness(1.08); }
+      .btn-secondary {
+        background: var(--surface-alt);
+        border-color: var(--border);
+        color: var(--text);
+      }
+      .btn-secondary:hover { border-color: var(--accent); }
+      .btn-danger {
+        background: rgba(255, 107, 107, 0.14);
+        border-color: rgba(255, 107, 107, 0.45);
+        color: #ff9494;
+        padding: 7px 12px;
+        font-size: 13px;
+      }
+      .btn-danger:hover {
+        background: rgba(255, 107, 107, 0.24);
+      }
+      .qr-panel {
+        margin-top: 18px;
+        padding-top: 18px;
+        border-top: 1px solid var(--border);
+        display: grid;
+        grid-template-columns: 220px 1fr;
+        gap: 20px;
+        align-items: center;
+      }
+      @media (max-width: 640px) {
+        .qr-panel { grid-template-columns: 1fr; }
+      }
+      .qr-box {
+        background: #ffffff;
+        padding: 12px;
+        border-radius: 12px;
+        width: 220px;
+        height: 220px;
+        display: grid;
+        place-items: center;
+      }
+      .qr-box svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .code-box {
+        background: var(--surface-alt);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        word-break: break-all;
+        margin: 8px 0 12px;
+      }
+      .countdown {
+        font-size: 13px;
+        color: var(--warn);
+        font-weight: 600;
+        margin: 0 0 10px;
+      }
+      .alert {
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        font-size: 13px;
+        background: rgba(255, 107, 107, 0.12);
+        border: 1px solid rgba(255, 107, 107, 0.4);
+        color: #ffb3b3;
+      }
+      .device-list {
+        display: grid;
+        gap: 10px;
+        margin-top: 12px;
+      }
+      .device-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 14px;
+        background: var(--surface-alt);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        flex-wrap: wrap;
+      }
+      .device-label {
+        font-weight: 600;
+        font-size: 15px;
+      }
+      .device-meta {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">n</span>
+          <div>
+            <h1>Nightly Journal — Laptop Admin</h1>
+            <p class="subtitle">Localhost-only setup, QR device pairing &amp; session revocation</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <span class="badge" id="overall-badge">
+            <span class="dot" id="overall-dot"></span>
+            <span id="overall-label">Checking…</span>
+          </span>
+          <a class="btn-secondary btn-link" href="/">Open Journal App</a>
+        </div>
+      </header>
+
+      <div class="grid">
+        <section class="card" aria-label="Server and sidecar status">
+          <h2>Server &amp; Sidecar Status</h2>
+          <dl class="status-grid">
+            <div class="status-item">
+              <dt>mDNS Address</dt>
+              <dd id="status-mdns">—</dd>
+            </div>
+            <div class="status-item">
+              <dt>HTTPS / TLS</dt>
+              <dd id="status-tls">—</dd>
+            </div>
+            <div class="status-item">
+              <dt>Transcription (whisper-server)</dt>
+              <dd id="status-transcription">—</dd>
+            </div>
+            <div class="status-item">
+              <dt>LLM Processing (llama-server)</dt>
+              <dd id="status-processing">—</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="card" aria-label="iOS Root CA Setup">
+          <h2>iOS Root CA Certificate</h2>
+          <p class="muted">
+            Install and trust your laptop's local Root CA once on iPhone for warning-free HTTPS, microphone access, and Home Screen PWA support: download the profile on iOS, install it in <strong>Settings → Profile Downloaded</strong>, then enable trust in <strong>Settings → General → About → Certificate Trust Settings</strong>.
+          </p>
+          <div class="row">
+            <a class="btn-secondary btn-link" id="ca-mobileconfig-link" href="/setup/ca.mobileconfig">
+              Download iOS CA Profile (.mobileconfig)
+            </a>
+            <a class="btn-secondary btn-link" id="ca-cert-link" href="/setup/ca.crt">
+              Download Root CA (.crt)
+            </a>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Pair a new device">
+          <h2>Pair a New Device (One-Time QR Code)</h2>
+          <p class="muted">
+            Generate a short-lived, single-use QR code. Scanning it on your iPhone immediately consumes the code and issues a revocable device session cookie.
+          </p>
+          <form id="pair-form" class="row">
+            <div class="field">
+              <label for="device-label-input">Device label (optional)</label>
+              <input
+                id="device-label-input"
+                type="text"
+                maxlength="80"
+                placeholder="e.g. Daniel's iPhone"
+                autocomplete="off"
+              >
+            </div>
+            <button type="submit" class="btn-primary" id="generate-qr-btn">
+              Generate QR Pairing Code
+            </button>
+          </form>
+
+          <p class="alert" id="pair-error" role="alert" hidden></p>
+
+          <div class="qr-panel" id="qr-panel" hidden>
+            <div class="qr-box" id="qr-svg-container"></div>
+            <div>
+              <p class="countdown" id="qr-countdown">Expires soon</p>
+              <p class="muted" style="margin-bottom: 6px;">
+                Point your iPhone camera at this QR code, or open this single-use link:
+              </p>
+              <div class="code-box" id="qr-pairing-url"></div>
+              <div class="row">
+                <button type="button" class="btn-secondary" id="copy-url-btn">Copy pairing link</button>
+                <button type="button" class="btn-secondary" id="copy-token-btn">Copy code only</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Paired devices">
+          <h2>Paired Devices</h2>
+          <p class="muted" id="devices-summary">Loading paired devices…</p>
+          <p class="alert" id="devices-error" role="alert" hidden></p>
+          <div class="device-list" id="devices-list"></div>
+        </section>
+      </div>
+    </div>
+
+    <script>
+      const els = {
+        overallDot: document.getElementById("overall-dot"),
+        overallLabel: document.getElementById("overall-label"),
+        statusMdns: document.getElementById("status-mdns"),
+        statusTls: document.getElementById("status-tls"),
+        statusTranscription: document.getElementById("status-transcription"),
+        statusProcessing: document.getElementById("status-processing"),
+        pairForm: document.getElementById("pair-form"),
+        deviceLabelInput: document.getElementById("device-label-input"),
+        generateQrBtn: document.getElementById("generate-qr-btn"),
+        pairError: document.getElementById("pair-error"),
+        qrPanel: document.getElementById("qr-panel"),
+        qrSvgContainer: document.getElementById("qr-svg-container"),
+        qrCountdown: document.getElementById("qr-countdown"),
+        qrPairingUrl: document.getElementById("qr-pairing-url"),
+        copyUrlBtn: document.getElementById("copy-url-btn"),
+        copyTokenBtn: document.getElementById("copy-token-btn"),
+        devicesSummary: document.getElementById("devices-summary"),
+        devicesError: document.getElementById("devices-error"),
+        devicesList: document.getElementById("devices-list"),
+      };
+
+      let activeQr = null;
+      let countdownTimer = null;
+
+      function formatTimestamp(iso) {
+        if (!iso) return "—";
+        const date = new Date(iso);
+        if (Number.isNaN(date.getTime())) return iso;
+        return date.toLocaleString();
+      }
+
+      async function fetchJson(url, options = {}) {
+        const res = await fetch(url, {
+          cache: "no-store",
+          ...options,
+          headers: {
+            ...(options.body ? { "Content-Type": "application/json" } : {}),
+            ...(options.headers || {}),
+          },
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(data?.error?.message || data?.detail || `Request failed (${res.status})`);
+        }
+        return data;
+      }
+
+      async function loadStatus() {
+        try {
+          const data = await fetchJson("/admin/api/status");
+          const scheme = data.tls_enabled ? "https" : "http";
+          els.statusMdns.textContent = `${scheme}://${data.mdns_hostname}:${data.port}`;
+          els.statusTls.textContent = data.tls_enabled ? "Enabled (Local Root CA)" : "Disabled (HTTP)";
+          els.statusTranscription.textContent = data.health.transcription.ready
+            ? `Ready (${data.health.transcription.device || "auto"})`
+            : "Offline";
+          els.statusProcessing.textContent = data.health.processing.ready ? "Ready" : "Offline";
+
+          const ready = data.health.status === "ready";
+          els.overallDot.className = `dot ${ready ? "ok" : "warn"}`;
+          els.overallLabel.textContent = ready ? "All sidecars ready" : "Degraded (sidecars offline)";
+        } catch (err) {
+          els.overallDot.className = "dot err";
+          els.overallLabel.textContent = "Server error";
+        }
+      }
+
+      async function loadDevices() {
+        els.devicesError.hidden = true;
+        try {
+          const data = await fetchJson("/admin/api/devices");
+          const devices = data.devices || [];
+          els.devicesList.textContent = "";
+          if (devices.length === 0) {
+            els.devicesSummary.textContent = "No devices are currently paired.";
+            return;
+          }
+          els.devicesSummary.textContent = `${devices.length} active paired ${devices.length === 1 ? "device" : "devices"}.`;
+          for (const device of devices) {
+            const row = document.createElement("div");
+            row.className = "device-row";
+            row.dataset.deviceId = device.id;
+
+            const info = document.createElement("div");
+            const label = document.createElement("div");
+            label.className = "device-label";
+            label.textContent = device.label;
+            const meta = document.createElement("div");
+            meta.className = "device-meta";
+            meta.textContent = `Paired ${formatTimestamp(device.paired_at)} · Last seen ${formatTimestamp(device.last_seen_at)}`;
+            info.append(label, meta);
+
+            const revokeBtn = document.createElement("button");
+            revokeBtn.type = "button";
+            revokeBtn.className = "btn-danger";
+            revokeBtn.textContent = "Revoke";
+            revokeBtn.addEventListener("click", () => revokeDevice(device.id, revokeBtn));
+
+            row.append(info, revokeBtn);
+            els.devicesList.appendChild(row);
+          }
+        } catch (err) {
+          els.devicesError.textContent = err.message;
+          els.devicesError.hidden = false;
+        }
+      }
+
+      async function revokeDevice(deviceId, button) {
+        button.disabled = true;
+        button.textContent = "Revoking…";
+        els.devicesError.hidden = true;
+        try {
+          await fetchJson(`/admin/api/devices/${encodeURIComponent(deviceId)}/revoke`, {
+            method: "POST",
+          });
+          await loadDevices();
+        } catch (err) {
+          els.devicesError.textContent = err.message;
+          els.devicesError.hidden = false;
+          button.disabled = false;
+          button.textContent = "Revoke";
+        }
+      }
+
+      function updateCountdown() {
+        if (!activeQr) return;
+        const remainingMs = new Date(activeQr.expires_at).getTime() - Date.now();
+        if (remainingMs <= 0) {
+          els.qrCountdown.textContent = "Expired — generate a new QR code";
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+          return;
+        }
+        const totalSecs = Math.ceil(remainingMs / 1000);
+        const mins = Math.floor(totalSecs / 60);
+        const secs = String(totalSecs % 60).padStart(2, "0");
+        els.qrCountdown.textContent = `Single-use · expires in ${mins}:${secs}`;
+      }
+
+      els.pairForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        els.pairError.hidden = true;
+        els.generateQrBtn.disabled = true;
+        try {
+          const label = els.deviceLabelInput.value.trim();
+          const data = await fetchJson("/admin/api/pairing-tokens", {
+            method: "POST",
+            body: JSON.stringify(label ? { label } : {}),
+          });
+          activeQr = data;
+          els.qrSvgContainer.innerHTML = data.qr_svg;
+          els.qrPairingUrl.textContent = data.pairing_url;
+          els.qrPanel.hidden = false;
+          if (countdownTimer) clearInterval(countdownTimer);
+          updateCountdown();
+          countdownTimer = setInterval(updateCountdown, 1000);
+        } catch (err) {
+          els.pairError.textContent = err.message;
+          els.pairError.hidden = false;
+        } finally {
+          els.generateQrBtn.disabled = false;
+        }
+      });
+
+      els.copyUrlBtn.addEventListener("click", async () => {
+        if (!activeQr) return;
+        await navigator.clipboard?.writeText(activeQr.pairing_url).catch(() => {});
+        els.copyUrlBtn.textContent = "Copied link";
+        setTimeout(() => { els.copyUrlBtn.textContent = "Copy pairing link"; }, 1800);
+      });
+
+      els.copyTokenBtn.addEventListener("click", async () => {
+        if (!activeQr) return;
+        await navigator.clipboard?.writeText(activeQr.token).catch(() => {});
+        els.copyTokenBtn.textContent = "Copied code";
+        setTimeout(() => { els.copyTokenBtn.textContent = "Copy code only"; }, 1800);
+      });
+
+      loadStatus();
+      loadDevices();
+      setInterval(() => {
+        loadStatus();
+        loadDevices();
+      }, 5000);
+    </script>
+  </body>
+</html>

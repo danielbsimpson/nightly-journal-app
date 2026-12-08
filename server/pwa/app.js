@@ -53,6 +53,13 @@ const state = {
     timerId: null,
   },
   draftSession: null,
+  auth: {
+    authenticated: true,
+    via: "localhost",
+    isLocalhost: false,
+    revoked: false,
+    device: null,
+  },
 };
 
 const els = {
@@ -60,6 +67,22 @@ const els = {
   connectionLabel: document.getElementById("connection-label"),
   offlineBanner: document.getElementById("offline-banner"),
   offlineRetryBtn: document.getElementById("offline-retry-btn"),
+
+  appMain: document.getElementById("app-main"),
+  bottomTabBar: document.getElementById("bottom-tab-bar"),
+  authGate: document.getElementById("auth-gate"),
+  authGateTitle: document.getElementById("auth-gate-title"),
+  authGateCopy: document.getElementById("auth-gate-copy"),
+  authGateError: document.getElementById("auth-gate-error"),
+  authGateStatus: document.getElementById("auth-gate-status"),
+  pairingForm: document.getElementById("pairing-form"),
+  pairingTokenInput: document.getElementById("pairing-token-input"),
+  pairingLabelInput: document.getElementById("pairing-label-input"),
+  pairingSubmitBtn: document.getElementById("pairing-submit-btn"),
+  authRecheckBtn: document.getElementById("auth-recheck-btn"),
+  authCaProfileLink: document.getElementById("auth-ca-profile-link"),
+  deviceSessionCopy: document.getElementById("device-session-copy"),
+  openAdminUiLink: document.getElementById("open-admin-ui-link"),
 
   tabButtons: Array.from(document.querySelectorAll(".tab-btn")),
   tabPanels: Array.from(document.querySelectorAll("[data-tab-panel]")),
@@ -233,6 +256,12 @@ function renderServerUrlSettings() {
       apiUrl("/setup/ca.mobileconfig")
     );
   }
+  if (els.authCaProfileLink) {
+    els.authCaProfileLink.setAttribute(
+      "href",
+      apiUrl("/setup/ca.mobileconfig")
+    );
+  }
 }
 
 function handleServerUrlSubmit(event) {
@@ -275,27 +304,169 @@ function setOnlineStatus(isOnline) {
   els.connectionDot.classList.toggle("is-offline", !isOnline);
   els.connectionLabel.textContent = isOnline ? "Laptop online" : "Laptop offline";
   if (wasOffline && isOnline) {
-    loadEntries();
-    loadTags();
-    loadPrompts();
-    loadInsights();
-    loadWeeklyReviews();
+    if (state.auth.authenticated) {
+      loadEntries();
+      loadTags();
+      loadPrompts();
+      loadInsights();
+      loadWeeklyReviews();
+    } else {
+      checkAuthSession();
+    }
+  }
+}
+
+function clearSensitiveInMemoryState() {
+  state.entries = [];
+  state.tags = [];
+  state.insights = null;
+  state.activeEntry = null;
+  state.editing = false;
+  state.draftSession = null;
+  state.weeklyReviews.reviews = [];
+  if (els.entriesList) els.entriesList.textContent = "";
+  if (els.weeklyReviewsList) els.weeklyReviewsList.textContent = "";
+}
+
+function renderDeviceSessionCard() {
+  if (!els.deviceSessionCopy) return;
+  if (state.auth.via === "cookie" || state.auth.via === "bearer") {
+    const label = state.auth.device?.label || "Paired Device";
+    els.deviceSessionCopy.textContent = `Paired as "${label}". Revoke anytime from your laptop's localhost admin page.`;
+  } else if (state.auth.isLocalhost) {
+    els.deviceSessionCopy.textContent =
+      "Connected directly from localhost on your laptop.";
+  } else {
+    els.deviceSessionCopy.textContent = "Not paired.";
+  }
+  if (els.openAdminUiLink) {
+    els.openAdminUiLink.hidden = !state.auth.isLocalhost;
+  }
+}
+
+function showAuthGate({ revoked = false, errorMessage = "", statusMessage = "" } = {}) {
+  state.auth.authenticated = false;
+  state.auth.revoked = revoked;
+  state.auth.device = null;
+  clearSensitiveInMemoryState();
+
+  if (els.appMain) els.appMain.hidden = true;
+  if (els.bottomTabBar) els.bottomTabBar.hidden = true;
+  if (els.authGate) els.authGate.hidden = false;
+
+  if (els.authGateTitle) {
+    els.authGateTitle.textContent = revoked
+      ? "Session revoked"
+      : "Pair this device";
+  }
+  if (els.authGateError) {
+    els.authGateError.textContent = errorMessage;
+    els.authGateError.hidden = !errorMessage;
+  }
+  if (els.authGateStatus) {
+    els.authGateStatus.textContent = statusMessage;
+    els.authGateStatus.hidden = !statusMessage;
+  }
+  renderDeviceSessionCard();
+}
+
+function hideAuthGate() {
+  if (els.authGate) els.authGate.hidden = true;
+  if (els.appMain) els.appMain.hidden = false;
+  if (els.bottomTabBar) els.bottomTabBar.hidden = false;
+  if (els.authGateError) els.authGateError.hidden = true;
+  if (els.authGateStatus) els.authGateStatus.hidden = true;
+  renderDeviceSessionCard();
+}
+
+async function completePairing(rawToken, rawLabel) {
+  const token = String(rawToken || "").trim();
+  if (!token) {
+    showAuthGate({
+      revoked: state.auth.revoked,
+      errorMessage: "Enter a one-time pairing code from your laptop.",
+    });
+    return false;
+  }
+
+  if (els.pairingSubmitBtn) els.pairingSubmitBtn.disabled = true;
+  if (els.authGateError) els.authGateError.hidden = true;
+  if (els.authGateStatus) {
+    els.authGateStatus.textContent = "Completing device pairing…";
+    els.authGateStatus.hidden = false;
+  }
+
+  try {
+    const label = String(rawLabel || "").trim();
+    const data = await apiFetch("/auth/pair", {
+      method: "POST",
+      skipAuthGate: true,
+      body: JSON.stringify(label ? { token, label } : { token }),
+    });
+    state.auth = {
+      authenticated: true,
+      via: "cookie",
+      isLocalhost: state.auth.isLocalhost,
+      revoked: false,
+      device: data?.device || null,
+    };
+    if (els.pairingTokenInput) els.pairingTokenInput.value = "";
+    hideAuthGate();
+    await refreshAll();
+    return true;
+  } catch (err) {
+    showAuthGate({
+      revoked: state.auth.revoked,
+      errorMessage:
+        err.message ||
+        "Pairing code is invalid, already used, or expired. Generate a new QR code on your laptop.",
+    });
+    return false;
+  } finally {
+    if (els.pairingSubmitBtn) els.pairingSubmitBtn.disabled = false;
+  }
+}
+
+async function checkAuthSession() {
+  try {
+    const session = await apiFetch("/auth/session", { skipAuthGate: true });
+    state.auth = {
+      authenticated: Boolean(session?.authenticated),
+      via: session?.via || "none",
+      isLocalhost: Boolean(session?.is_localhost),
+      revoked: Boolean(session?.revoked),
+      device: session?.device || null,
+    };
+    if (state.auth.authenticated) {
+      hideAuthGate();
+      return true;
+    }
+    showAuthGate({
+      revoked: state.auth.revoked,
+      errorMessage: state.auth.revoked
+        ? "This device's session was revoked or is no longer valid. Scan a new QR pairing code from your laptop."
+        : "",
+    });
+    return false;
+  } catch {
+    return false;
   }
 }
 
 async function apiFetch(path, options = {}) {
+  const { skipAuthGate = false, ...fetchOptions } = options;
   try {
     const isFormData =
-      typeof FormData !== "undefined" && options.body instanceof FormData;
+      typeof FormData !== "undefined" && fetchOptions.body instanceof FormData;
     const response = await fetch(apiUrl(path), {
       cache: "no-store",
       credentials: "include",
-      ...options,
+      ...fetchOptions,
       headers: {
-        ...(options.body && !isFormData
+        ...(fetchOptions.body && !isFormData
           ? { "Content-Type": "application/json" }
           : {}),
-        ...(options.headers || {}),
+        ...(fetchOptions.headers || {}),
       },
     });
     setOnlineStatus(true);
@@ -306,6 +477,12 @@ async function apiFetch(path, options = {}) {
     if (!response.ok) {
       const message =
         data?.error?.message || data?.detail || `Request failed (${response.status})`;
+      if (response.status === 401 && !skipAuthGate) {
+        showAuthGate({
+          revoked: true,
+          errorMessage: message,
+        });
+      }
       const error = new Error(message);
       error.status = response.status;
       error.payload = data;
@@ -1700,13 +1877,35 @@ function bindEvents() {
     els.resetServerUrlBtn.addEventListener("click", handleServerUrlReset);
   }
 
+  if (els.pairingForm) {
+    els.pairingForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      completePairing(
+        els.pairingTokenInput?.value,
+        els.pairingLabelInput?.value
+      );
+    });
+  }
+  if (els.authRecheckBtn) {
+    els.authRecheckBtn.addEventListener("click", async () => {
+      const ok = await checkAuthSession();
+      if (ok) {
+        refreshAll();
+      }
+    });
+  }
+
   window.addEventListener("offline", () => setOnlineStatus(false));
   window.addEventListener("online", refreshAll);
 }
 
 async function refreshAll() {
+  await loadHealth();
+  if (!state.auth.authenticated) {
+    const ok = await checkAuthSession();
+    if (!ok) return;
+  }
   await Promise.all([
-    loadHealth(),
     loadEntries(),
     loadTags(),
     loadPrompts(),
@@ -1715,12 +1914,36 @@ async function refreshAll() {
   ]);
 }
 
+async function bootstrapAuthAndLoad() {
+  const params = new URLSearchParams(window.location.search);
+  const pairToken = params.get("pair");
+  if (pairToken) {
+    params.delete("pair");
+    const nextSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+    showAuthGate({
+      revoked: false,
+      statusMessage: "Completing pairing…",
+    });
+    await completePairing(pairToken, "");
+    return;
+  }
+
+  const authenticated = await checkAuthSession();
+  if (authenticated) {
+    await refreshAll();
+  } else {
+    await loadHealth();
+  }
+}
+
 function init() {
   loadServerUrlOverride();
   renderServerUrlSettings();
   renderMoodFilterBar();
   bindEvents();
-  refreshAll();
+  bootstrapAuthAndLoad();
   // Lightweight reachability check so shutting down the laptop surfaces the offline banner promptly.
   setInterval(() => {
     loadHealth();

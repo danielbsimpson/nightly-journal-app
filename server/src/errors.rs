@@ -181,6 +181,36 @@ impl ApiError {
             fields: None,
         }
     }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "DEVICE_UNAUTHORIZED",
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
+
+    pub fn invalid_pairing_token(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "INVALID_PAIRING_TOKEN",
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
+
+    pub fn localhost_only(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "LOCALHOST_ONLY",
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
 }
 
 fn summarize_validation_errors(fields: &[FieldError]) -> String {

@@ -1074,3 +1074,30 @@ textarea {
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
+
+/* Device pairing / unauthenticated gate */
+.auth-gate {
+  flex: 1;
+  padding: 20px 16px calc(24px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.auth-gate[hidden] {
+  display: none;
+}
+
+.auth-gate-card {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-gate-card h1 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.25;
+}

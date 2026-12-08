@@ -1,3 +1,5 @@
+pub mod admin;
+pub mod auth;
 pub mod config;
 pub mod errors;
 pub mod index;
@@ -7,6 +9,7 @@ pub mod mdns;
 pub mod models;
 pub mod prompts;
 pub mod pwa;
+pub mod qr;
 pub mod router;
 pub mod sidecar;
 pub mod stt;

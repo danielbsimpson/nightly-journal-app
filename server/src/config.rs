@@ -69,6 +69,9 @@ pub struct Settings {
     pub mdns_enabled: bool,
     pub mdns_hostname: String,
     pub mdns_service_name: String,
+
+    // QR device pairing
+    pub pairing_token_ttl_secs: u64,
 }
 
 impl Default for Settings {
@@ -109,6 +112,8 @@ impl Default for Settings {
             mdns_enabled: true,
             mdns_hostname: "nightly-journal.local".to_string(),
             mdns_service_name: "Nightly Journal".to_string(),
+
+            pairing_token_ttl_secs: crate::auth::DEFAULT_PAIRING_TOKEN_TTL_SECS,
         }
     }
 }
@@ -369,6 +374,10 @@ impl Settings {
             if !trimmed.is_empty() {
                 settings.mdns_service_name = trimmed.to_string();
             }
+        }
+
+        if let Ok(val) = env::var("PAIRING_TOKEN_TTL_SECS") {
+            settings.pairing_token_ttl_secs = parse_positive_u64("PAIRING_TOKEN_TTL_SECS", &val)?;
         }
 
         Ok(settings)

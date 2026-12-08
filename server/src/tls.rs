@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use base64::Engine;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
@@ -261,7 +261,8 @@ where
                     };
 
                     let io = TokioIo::new(tls_stream);
-                    let service = service_fn(move |req: Request<Incoming>| {
+                    let service = service_fn(move |mut req: Request<Incoming>| {
+                        req.extensions_mut().insert(ConnectInfo(peer_addr));
                         let router = app.clone();
                         async move { router.oneshot(req).await }
                     });

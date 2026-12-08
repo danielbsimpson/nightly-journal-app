@@ -18,6 +18,11 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 use uuid::Uuid;
 
+use crate::admin::serve_admin_ui;
+use crate::auth::{
+    BearerHeader, DeviceAuthStore, PairedDeviceSummary, PairingError, build_session_cookie_header,
+    extract_bearer_header, extract_session_cookie, is_loopback_origin, is_loopback_request,
+};
 use crate::config::Settings;
 use crate::errors::{ApiError, FieldError};
 use crate::index::EntryIndex;
@@ -56,6 +61,7 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub clock: Clock,
     pub tls: Arc<RwLock<Option<Arc<TlsMaterial>>>>,
+    pub auth: Arc<DeviceAuthStore>,
 }
 
 #[derive(Serialize)]
@@ -123,6 +129,9 @@ pub fn build_app_with_supervisor_clock_and_tls(
     let max_body = settings.max_json_body_bytes;
     let max_upload_body = settings.max_recording_upload_bytes.saturating_add(64 * 1024);
     let supervisor = Arc::new(SidecarSupervisor::from_settings(&settings));
+    let auth = Arc::new(DeviceAuthStore::load_or_create(
+        &settings.journals_dir.join(".auth"),
+    )?);
     let http_client = reqwest::Client::builder()
         .no_proxy()
         .build()
@@ -135,12 +144,10 @@ pub fn build_app_with_supervisor_clock_and_tls(
         http_client,
         clock,
         tls: Arc::new(RwLock::new(tls)),
+        auth,
     });
 
-    let router = Router::new()
-        .route("/health", get(health))
-        .route("/setup/ca.mobileconfig", get(download_ca_mobileconfig))
-        .route("/setup/ca.crt", get(download_ca_cert))
+    let protected_api = Router::new()
         .route("/prompts", get(list_prompts))
         .route("/tags", get(list_tags))
         .route("/insights", get(get_insights))
@@ -169,6 +176,35 @@ pub fn build_app_with_supervisor_clock_and_tls(
             get(get_entry).patch(edit_entry).delete(remove_entry),
         )
         .route("/entries/{entry_id}/reprocess", post(reprocess_entry))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            require_auth_middleware,
+        ));
+
+    let admin_routes = Router::new()
+        .route("/admin", get(serve_admin_ui))
+        .route("/admin/", get(serve_admin_ui))
+        .route("/admin/api/status", get(admin_status))
+        .route("/admin/api/pairing-tokens", post(admin_create_pairing_token))
+        .route("/admin/api/devices", get(admin_list_devices))
+        .route(
+            "/admin/api/devices/{device_id}",
+            delete(admin_revoke_device),
+        )
+        .route(
+            "/admin/api/devices/{device_id}/revoke",
+            post(admin_revoke_device),
+        )
+        .route_layer(middleware::from_fn(require_localhost_middleware));
+
+    let router = Router::new()
+        .route("/health", get(health))
+        .route("/setup/ca.mobileconfig", get(download_ca_mobileconfig))
+        .route("/setup/ca.crt", get(download_ca_cert))
+        .route("/auth/pair", post(pair_device))
+        .route("/auth/session", get(get_auth_session))
+        .merge(protected_api)
+        .merge(admin_routes)
         .fallback(serve_pwa)
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(max_body))
@@ -325,11 +361,15 @@ fn attach_cors_headers(headers: &mut axum::http::HeaderMap, origin_val: HeaderVa
 }
 
 async fn cors_middleware(req: Request, next: Next) -> Response {
-    let allowed_origin = req
-        .headers()
-        .get(header::ORIGIN)
-        .filter(|val| val.to_str().is_ok_and(is_allowed_cors_origin))
-        .cloned();
+    let is_admin_path = req.uri().path() == "/admin" || req.uri().path().starts_with("/admin/");
+    let allowed_origin = if is_admin_path {
+        None
+    } else {
+        req.headers()
+            .get(header::ORIGIN)
+            .filter(|val| val.to_str().is_ok_and(is_allowed_cors_origin))
+            .cloned()
+    };
 
     if req.method() == Method::OPTIONS {
         let mut resp = StatusCode::NO_CONTENT.into_response();
@@ -831,5 +871,364 @@ async fn remove_entry(
     Ok(Json(DeleteEntryResponse {
         id: entry_id.to_string(),
         status: "deleted",
+    }))
+}
+
+async fn require_localhost_middleware(req: Request, next: Next) -> Response {
+    let has_non_loopback_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .is_some_and(|val| !val.to_str().is_ok_and(is_loopback_origin));
+
+    if !is_loopback_request(&req) || has_non_loopback_origin {
+        return ApiError::localhost_only(
+            "This admin action is only available from localhost on your laptop.",
+        )
+        .into_response();
+    }
+    next.run(req).await
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum AuthVia {
+    Bearer,
+    Cookie,
+    Localhost,
+    None,
+}
+
+struct AuthResolution {
+    authenticated: bool,
+    via: AuthVia,
+    is_localhost: bool,
+    revoked: bool,
+    device: Option<PairedDeviceSummary>,
+    rejection_message: &'static str,
+}
+
+fn resolve_request_auth(state: &AppState, req: &Request) -> AuthResolution {
+    let now = (state.clock)();
+    let is_localhost = is_loopback_request(req);
+
+    match extract_bearer_header(req.headers()) {
+        BearerHeader::Token(token) => {
+            if let Some(device) = state.auth.authenticate(&token, now) {
+                return AuthResolution {
+                    authenticated: true,
+                    via: AuthVia::Bearer,
+                    is_localhost,
+                    revoked: false,
+                    device: Some(device),
+                    rejection_message: "",
+                };
+            }
+            return AuthResolution {
+                authenticated: false,
+                via: AuthVia::None,
+                is_localhost,
+                revoked: true,
+                device: None,
+                rejection_message: "This device token is invalid or has been revoked. Pair this device again from your laptop.",
+            };
+        }
+        BearerHeader::Malformed => {
+            return AuthResolution {
+                authenticated: false,
+                via: AuthVia::None,
+                is_localhost,
+                revoked: true,
+                device: None,
+                rejection_message: "Authorization header must use Bearer <token> format.",
+            };
+        }
+        BearerHeader::Missing => {}
+    }
+
+    if let Some(cookie_token) = extract_session_cookie(req.headers()) {
+        if let Some(device) = state.auth.authenticate(&cookie_token, now) {
+            return AuthResolution {
+                authenticated: true,
+                via: AuthVia::Cookie,
+                is_localhost,
+                revoked: false,
+                device: Some(device),
+                rejection_message: "",
+            };
+        }
+        if !is_localhost {
+            return AuthResolution {
+                authenticated: false,
+                via: AuthVia::None,
+                is_localhost: false,
+                revoked: true,
+                device: None,
+                rejection_message: "This device session is invalid or has been revoked. Scan a new QR pairing code from your laptop.",
+            };
+        }
+    }
+
+    if is_localhost {
+        AuthResolution {
+            authenticated: true,
+            via: AuthVia::Localhost,
+            is_localhost: true,
+            revoked: false,
+            device: None,
+            rejection_message: "",
+        }
+    } else {
+        AuthResolution {
+            authenticated: false,
+            via: AuthVia::None,
+            is_localhost: false,
+            revoked: false,
+            device: None,
+            rejection_message: "This device is not paired. Scan a one-time QR pairing code from your laptop's localhost admin page.",
+        }
+    }
+}
+
+async fn require_auth_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let resolution = resolve_request_auth(&state, &req);
+    if resolution.authenticated {
+        next.run(req).await
+    } else {
+        ApiError::unauthorized(resolution.rejection_message).into_response()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairDeviceRequest {
+    token: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct PairDeviceResponse {
+    token: String,
+    device: PairedDeviceSummary,
+}
+
+async fn pair_device(
+    State(state): State<Arc<AppState>>,
+    payload: Result<Json<PairDeviceRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(body) = payload.map_err(map_json_rejection)?;
+    if body.token.trim().is_empty() {
+        return Err(ApiError::validation(vec![FieldError::new(
+            "token",
+            "Pairing token is required.",
+        )]));
+    }
+
+    let now = (state.clock)();
+    let (raw_device_token, device) = state
+        .auth
+        .exchange_pairing_token(&body.token, body.label.as_deref(), now)
+        .map_err(|err| match err {
+            PairingError::InvalidOrExpired => ApiError::invalid_pairing_token(
+                "Pairing code is invalid, already used, or expired. Generate a new QR code on your laptop.",
+            ),
+            PairingError::Storage(msg) => {
+                error!("Could not persist paired device: {msg}");
+                ApiError::internal("Could not save paired device session.")
+            }
+        })?;
+
+    let cookie_val = build_session_cookie_header(&raw_device_token);
+    let body_json = serde_json::to_vec(&PairDeviceResponse {
+        token: raw_device_token,
+        device,
+    })
+    .map_err(|_| ApiError::internal("Could not serialize pairing response."))?;
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::SET_COOKIE, cookie_val)
+        .body(Body::from(body_json))
+        .map_err(|_| ApiError::internal("Could not build pairing response."))
+}
+
+#[derive(Debug, Serialize)]
+struct AuthSessionResponse {
+    authenticated: bool,
+    via: AuthVia,
+    is_localhost: bool,
+    revoked: bool,
+    device: Option<PairedDeviceSummary>,
+}
+
+async fn get_auth_session(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+) -> Json<AuthSessionResponse> {
+    let resolution = resolve_request_auth(&state, &req);
+    Json(AuthSessionResponse {
+        authenticated: resolution.authenticated,
+        via: resolution.via,
+        is_localhost: resolution.is_localhost,
+        revoked: resolution.revoked,
+        device: resolution.device,
+    })
+}
+
+#[derive(Serialize)]
+struct AdminStatusResponse {
+    mdns_hostname: String,
+    port: u16,
+    tls_enabled: bool,
+    pairing_token_ttl_secs: u64,
+    health: HealthResponse,
+}
+
+async fn admin_status(State(state): State<Arc<AppState>>) -> Json<AdminStatusResponse> {
+    let Json(health_resp) = health(State(Arc::clone(&state))).await;
+    Json(AdminStatusResponse {
+        mdns_hostname: state.settings.mdns_hostname.clone(),
+        port: state.settings.port,
+        tls_enabled: state.settings.tls_enabled,
+        pairing_token_ttl_secs: state.settings.pairing_token_ttl_secs,
+        health: health_resp,
+    })
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreatePairingTokenRequest {
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CreatePairingTokenResponse {
+    token: String,
+    pairing_url: String,
+    qr_svg: String,
+    expires_at: DateTime<Utc>,
+    ttl_seconds: u64,
+}
+
+fn resolve_pairing_port(headers: &axum::http::HeaderMap, default_port: u16) -> u16 {
+    let Some(host_val) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return default_port;
+    };
+    let trimmed = host_val.trim();
+    let port_part = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split_once("]:").map(|(_, p)| p)
+    } else {
+        trimmed.rsplit_once(':').map(|(_, p)| p)
+    };
+    port_part
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(default_port)
+}
+
+async fn admin_create_pairing_token(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    body_bytes: axum::body::Bytes,
+) -> Result<Json<CreatePairingTokenResponse>, ApiError> {
+    let parsed: CreatePairingTokenRequest = if body_bytes.is_empty() {
+        CreatePairingTokenRequest::default()
+    } else {
+        serde_json::from_slice(&body_bytes).map_err(|_| {
+            ApiError::validation(vec![FieldError::new(
+                "request",
+                "Request body must be valid JSON.",
+            )])
+        })?
+    };
+
+    let now = (state.clock)();
+    let issued = state.auth.create_pairing_token(
+        now,
+        parsed.label.as_deref(),
+        state.settings.pairing_token_ttl_secs,
+    );
+
+    let scheme = if state.settings.tls_enabled {
+        "https"
+    } else {
+        "http"
+    };
+    let port = resolve_pairing_port(&headers, state.settings.port);
+    let is_default_port =
+        (scheme == "https" && port == 443) || (scheme == "http" && port == 80);
+    let pairing_url = if is_default_port {
+        format!(
+            "{scheme}://{}/?pair={}",
+            state.settings.mdns_hostname, issued.raw_token
+        )
+    } else {
+        format!(
+            "{scheme}://{}:{port}/?pair={}",
+            state.settings.mdns_hostname, issued.raw_token
+        )
+    };
+
+    let qr_svg = crate::qr::render_svg(&pairing_url).map_err(|err| {
+        error!("Could not render QR code SVG: {err}");
+        ApiError::internal("Could not generate QR pairing code.")
+    })?;
+
+    Ok(Json(CreatePairingTokenResponse {
+        token: issued.raw_token,
+        pairing_url,
+        qr_svg,
+        expires_at: issued.expires_at,
+        ttl_seconds: issued.ttl_seconds,
+    }))
+}
+
+#[derive(Debug, Serialize)]
+struct AdminDevicesResponse {
+    devices: Vec<PairedDeviceSummary>,
+}
+
+async fn admin_list_devices(State(state): State<Arc<AppState>>) -> Json<AdminDevicesResponse> {
+    Json(AdminDevicesResponse {
+        devices: state.auth.list_active_devices(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct RevokeDeviceResponse {
+    id: String,
+    revoked: bool,
+}
+
+async fn admin_revoke_device(
+    State(state): State<Arc<AppState>>,
+    device_id: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<RevokeDeviceResponse>, ApiError> {
+    let Path(device_id) = device_id.map_err(|_| {
+        ApiError::validation(vec![FieldError::new(
+            "device_id",
+            "Must be a valid UUID.",
+        )])
+    })?;
+
+    let now = (state.clock)();
+    let revoked = state.auth.revoke_device(device_id, now).map_err(|err| {
+        error!("Could not revoke device {device_id}: {err}");
+        ApiError::internal("Could not revoke paired device.")
+    })?;
+
+    if !revoked {
+        return Err(ApiError::not_found("Paired device not found."));
+    }
+
+    Ok(Json(RevokeDeviceResponse {
+        id: device_id.to_string(),
+        revoked: true,
     }))
 }
