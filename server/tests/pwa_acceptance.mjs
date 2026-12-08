@@ -1087,3 +1087,219 @@ test("iOS PWA mobile acceptance: Settings manual server URL override persists wi
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("iOS PWA mobile acceptance: Weekly Reviews toggle, sync, outdated on Entry edit, regenerate, and delete", async (t) => {
+  const browserPath = findBrowser();
+  if (!browserPath) {
+    t.skip("No Chrome/Edge browser found on this machine.");
+    return;
+  }
+
+  const serverBin = findServerBinary();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nightly-pwa-weekly-"));
+  const journalsDir = path.join(tempRoot, "journals");
+  const chromeProfileDir = path.join(tempRoot, "chrome-profile");
+  fs.mkdirSync(journalsDir, { recursive: true });
+  fs.mkdirSync(chromeProfileDir, { recursive: true });
+
+  // Completed Monday–Sunday week: 2026-05-04 (Mon) .. 2026-05-10 (Sun)
+  const completedWeekEntry = writeEntryFixture(journalsDir, {
+    createdAt: new Date(2026, 4, 6, 21, 0, 0),
+    title: "Midweek Breakthrough",
+    summary: "Solved a tricky bug and took a long evening walk.",
+    mood: "hopeful",
+    tags: ["work", "walk", "clarity"],
+    actionItems: ["Document the fix"],
+    transcript: "Today I solved a tricky bug and took a long evening walk.",
+  });
+
+  let llamaCallCount = 0;
+  const mockLlama = http.createServer((req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        llamaCallCount += 1;
+        const draft =
+          llamaCallCount === 1
+            ? {
+                title: "Steady Progress Week",
+                overview: "A focused week marked by problem solving and evening walks.",
+                themes: ["problem solving", "evening walks"],
+                highlights: ["Solved a tricky bug"],
+                open_threads: ["Document the fix"],
+              }
+            : {
+                title: "Refreshed Weekly Synthesis",
+                overview: "Updated model interpretation reflecting the edited Entry.",
+                themes: ["clarity", "follow-through"],
+                highlights: ["Refined the reflection notes"],
+                open_threads: [],
+              };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: `chatcmpl-weekly-${llamaCallCount}`,
+            object: "chat.completion",
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: JSON.stringify(draft) },
+                finish_reason: "stop",
+              },
+            ],
+          })
+        );
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockLlama.listen(0, "127.0.0.1", resolve));
+  const llamaPort = mockLlama.address().port;
+
+  const serverPort = await getFreePort();
+  const cdpPort = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${serverPort}`;
+
+  const serverProc = spawn(serverBin, [], {
+    env: {
+      ...process.env,
+      JOURNALS_DIR: journalsDir,
+      BACKEND_HOST: "127.0.0.1",
+      BACKEND_PORT: String(serverPort),
+      DAY_BOUNDARY_HOUR: "4",
+      LLAMA_SERVER_URL: `http://127.0.0.1:${llamaPort}`,
+      TLS_ENABLED: "false",
+      MDNS_ENABLED: "false",
+    },
+    stdio: "ignore",
+  });
+
+  let chromeProc = null;
+  let cdp = null;
+
+  try {
+    await waitForHttp(`${baseUrl}/health`);
+
+    chromeProc = spawn(
+      browserPath,
+      [
+        "--headless=new",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${chromeProfileDir}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-gpu",
+        "about:blank",
+      ],
+      { stdio: "ignore" }
+    );
+
+    const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`);
+    const targets = await targetsRes.json();
+    const pageTarget = targets.find((item) => item.type === "page");
+    assert.ok(pageTarget?.webSocketDebuggerUrl, "Expected a CDP page target");
+
+    cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+
+    await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 1");
+
+    // 1. Open Insights tab and verify Weekly Reviews is Off by default
+    await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
+    await cdp.waitFor("!document.getElementById('panel-insights').hidden");
+    assert.equal(
+      await cdp.eval("document.getElementById('weekly-reviews-toggle').getAttribute('aria-checked')"),
+      "false"
+    );
+
+    // 2. Toggle Weekly Reviews ON -> triggers sync and renders completed week review
+    await cdp.eval("document.getElementById('weekly-reviews-toggle').click()");
+    await cdp.waitFor("document.querySelectorAll('.weekly-review-card').length === 1");
+
+    const generatedCard = await cdp.eval(`(() => {
+      const card = document.querySelector('.weekly-review-card');
+      return {
+        weekStart: card.dataset.weekStart,
+        outdated: card.dataset.outdated,
+        range: card.querySelector('.weekly-review-range')?.textContent,
+        badge: card.querySelector('.interpretation-badge')?.textContent,
+        title: card.querySelector('.weekly-review-title')?.textContent,
+        overview: card.querySelector('.weekly-review-overview')?.textContent,
+        hasOutdatedBadge: Boolean(card.querySelector('.outdated-badge')),
+      };
+    })()`);
+    assert.equal(generatedCard.weekStart, "2026-05-04");
+    assert.equal(generatedCard.outdated, "false");
+    assert.equal(generatedCard.range, "2026-05-04 – 2026-05-10");
+    assert.equal(generatedCard.badge, "Model interpretation");
+    assert.equal(generatedCard.title, "Steady Progress Week");
+    assert.equal(generatedCard.hasOutdatedBadge, false);
+
+    // Verify Weekly Review never appears as an Entry
+    await cdp.eval("document.querySelector('[data-tab=\"entries\"]').click()");
+    await cdp.waitFor("!document.getElementById('panel-entries').hidden");
+    assert.equal(await cdp.eval("document.querySelectorAll('.entry-card').length"), 1);
+
+    // 3. Edit the source Entry -> marks the Weekly Review outdated
+    await cdp.eval(`document.querySelector('[data-entry-id="${completedWeekEntry.id}"]').click()`);
+    await cdp.waitFor("!document.getElementById('entry-detail-view').hidden");
+    await cdp.eval("document.getElementById('detail-edit-btn').click()");
+    await cdp.waitFor("!document.getElementById('detail-edit-form').hidden");
+    await cdp.eval(`(() => {
+      document.getElementById('edit-summary').value = 'Updated summary with extra reflections.';
+      document.getElementById('detail-edit-form').requestSubmit();
+    })()`);
+    await cdp.waitFor("document.getElementById('detail-summary').textContent === 'Updated summary with extra reflections.'");
+
+    // Return to Insights tab -> verify Outdated badge is shown
+    await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
+    await cdp.waitFor("document.querySelector('.weekly-review-card .outdated-badge') !== null");
+
+    // 4. Regenerate Weekly Review with inline confirmation
+    await cdp.eval("document.querySelector('.weekly-review-card [data-action=\"regenerate\"]').click()");
+    await cdp.waitFor("!document.querySelector('.weekly-review-card [data-confirm=\"regenerate\"]').hidden");
+    await cdp.eval("document.querySelector('.weekly-review-card [data-confirm-action=\"regenerate\"]').click()");
+    await cdp.waitFor("document.querySelector('.weekly-review-title')?.textContent === 'Refreshed Weekly Synthesis'");
+
+    assert.equal(
+      await cdp.eval("document.querySelector('.weekly-review-card .outdated-badge') === null"),
+      true
+    );
+
+    // 5. Delete Weekly Review with inline confirmation
+    await cdp.eval("document.querySelector('.weekly-review-card [data-action=\"delete\"]').click()");
+    await cdp.waitFor("!document.querySelector('.weekly-review-card [data-confirm=\"delete\"]').hidden");
+    await cdp.eval("document.querySelector('.weekly-review-card [data-confirm-action=\"delete\"]').click()");
+    await cdp.waitFor("document.querySelectorAll('.weekly-review-card').length === 0");
+    assert.equal(
+      fs.existsSync(path.join(journalsDir, ".weekly-reviews", ".trash", "2026-05-04.json")),
+      true
+    );
+  } finally {
+    if (cdp) cdp.close();
+    if (chromeProc) chromeProc.kill();
+    if (serverProc) serverProc.kill();
+    mockLlama.close();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

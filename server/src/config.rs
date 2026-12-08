@@ -31,6 +31,7 @@ pub struct SidecarConfig {
 pub struct Settings {
     pub journals_dir: PathBuf,
     pub day_boundary_hour: u32,
+    pub weekly_reviews_enabled: bool,
     pub host: String,
     pub port: u16,
     pub max_json_body_bytes: usize,
@@ -75,6 +76,7 @@ impl Default for Settings {
         Self {
             journals_dir: PathBuf::from("./journals"),
             day_boundary_hour: 4,
+            weekly_reviews_enabled: false,
             host: "127.0.0.1".to_string(),
             port: 8000,
             max_json_body_bytes: MAX_JSON_BODY_BYTES,
@@ -174,6 +176,10 @@ impl Settings {
                 }
                 settings.day_boundary_hour = parsed;
             }
+        }
+
+        if let Ok(val) = env::var("WEEKLY_REVIEWS_ENABLED") {
+            settings.weekly_reviews_enabled = parse_bool("WEEKLY_REVIEWS_ENABLED", &val)?;
         }
 
         if let Ok(val) = env::var("BACKEND_HOST") {

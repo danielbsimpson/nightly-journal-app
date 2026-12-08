@@ -11,3 +11,4 @@ pub mod router;
 pub mod sidecar;
 pub mod stt;
 pub mod tls;
+pub mod weekly_reviews;

@@ -1,6 +1,6 @@
 //! Domain models matching the Voice Journal plaintext Entry JSON schema.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,6 +16,10 @@ pub const MAX_ACTION_ITEMS: usize = 50;
 pub const MAX_ACTION_ITEM_CHARS: usize = 500;
 pub const MAX_QUERY_CHARS: usize = 200;
 pub const MAX_EXISTING_TAGS: usize = 200;
+pub const MAX_WEEKLY_REVIEW_ITEMS: usize = 8;
+pub const MAX_WEEKLY_THEME_CHARS: usize = 120;
+pub const MAX_WEEKLY_NOTE_CHARS: usize = 300;
+pub const WEEKLY_REVIEW_INTERPRETATION_LABEL: &str = "Model interpretation";
 
 /// Fixed, closed emotional tone vocabulary matching `GLOSSARY.md` and Python `Mood`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -541,4 +545,240 @@ impl ProcessRequest {
             prompt,
         })
     }
+}
+
+fn validate_non_blank_strings(
+    field: &str,
+    items: &[String],
+    min_items: usize,
+    max_items: usize,
+    max_chars: usize,
+    errors: &mut Vec<FieldError>,
+) -> Vec<String> {
+    if items.len() < min_items {
+        errors.push(FieldError::new(
+            field,
+            format!("Must contain at least {min_items} item(s)."),
+        ));
+    } else if items.len() > max_items {
+        errors.push(FieldError::new(
+            field,
+            format!("Must contain at most {max_items} item(s)."),
+        ));
+    }
+
+    let mut cleaned = Vec::with_capacity(items.len());
+    for item in items {
+        let stripped = item.trim().to_string();
+        if stripped.is_empty() {
+            errors.push(FieldError::new(field, format!("{field} must not be blank.")));
+        } else if stripped.chars().count() > max_chars {
+            errors.push(FieldError::new(
+                field,
+                format!("Each {field} item must be at most {max_chars} characters."),
+            ));
+        } else {
+            cleaned.push(stripped);
+        }
+    }
+    cleaned
+}
+
+/// Model-generated Weekly Review payload before persistence metadata is added.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WeeklyReviewDraft {
+    pub title: String,
+    pub overview: String,
+    pub themes: Vec<String>,
+    #[serde(default)]
+    pub highlights: Vec<String>,
+    #[serde(default)]
+    pub open_threads: Vec<String>,
+}
+
+impl WeeklyReviewDraft {
+    pub fn validate_and_normalize(mut self) -> Result<Self, Vec<FieldError>> {
+        let mut errors = Vec::new();
+        validate_non_blank_text("title", &self.title, MAX_TITLE_CHARS, &mut errors);
+        validate_non_blank_text("overview", &self.overview, MAX_SUMMARY_CHARS, &mut errors);
+        self.themes = validate_non_blank_strings(
+            "themes",
+            &self.themes,
+            1,
+            MAX_WEEKLY_REVIEW_ITEMS,
+            MAX_WEEKLY_THEME_CHARS,
+            &mut errors,
+        );
+        self.highlights = validate_non_blank_strings(
+            "highlights",
+            &self.highlights,
+            0,
+            MAX_WEEKLY_REVIEW_ITEMS,
+            MAX_WEEKLY_NOTE_CHARS,
+            &mut errors,
+        );
+        self.open_threads = validate_non_blank_strings(
+            "open_threads",
+            &self.open_threads,
+            0,
+            MAX_WEEKLY_REVIEW_ITEMS,
+            MAX_WEEKLY_NOTE_CHARS,
+            &mut errors,
+        );
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        self.title = self.title.trim().to_string();
+        self.overview = self.overview.trim().to_string();
+        Ok(self)
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_interpretation_label() -> String {
+    WEEKLY_REVIEW_INTERPRETATION_LABEL.to_string()
+}
+
+/// A stored model interpretation spanning one Monday–Sunday Journal Day week.
+///
+/// Stored separately from Entries and never counted toward a Streak.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WeeklyReview {
+    pub id: Uuid,
+    pub week_start: NaiveDate,
+    pub week_end: NaiveDate,
+    pub generated_at: DateTime<Utc>,
+    #[serde(default = "default_true")]
+    pub is_model_interpretation: bool,
+    #[serde(default = "default_interpretation_label")]
+    pub interpretation_label: String,
+    pub title: String,
+    pub overview: String,
+    pub themes: Vec<String>,
+    #[serde(default)]
+    pub highlights: Vec<String>,
+    #[serde(default)]
+    pub open_threads: Vec<String>,
+    pub source_entry_ids: Vec<Uuid>,
+    pub source_entry_count: usize,
+    pub source_fingerprint: String,
+    #[serde(default)]
+    pub outdated: bool,
+    #[serde(default)]
+    pub outdated_at: Option<DateTime<Utc>>,
+}
+
+impl WeeklyReview {
+    pub fn validate_and_normalize(mut self) -> Result<Self, Vec<FieldError>> {
+        let mut errors = Vec::new();
+        validate_non_blank_text("title", &self.title, MAX_TITLE_CHARS, &mut errors);
+        validate_non_blank_text("overview", &self.overview, MAX_SUMMARY_CHARS, &mut errors);
+        self.themes = validate_non_blank_strings(
+            "themes",
+            &self.themes,
+            1,
+            MAX_WEEKLY_REVIEW_ITEMS,
+            MAX_WEEKLY_THEME_CHARS,
+            &mut errors,
+        );
+        self.highlights = validate_non_blank_strings(
+            "highlights",
+            &self.highlights,
+            0,
+            MAX_WEEKLY_REVIEW_ITEMS,
+            MAX_WEEKLY_NOTE_CHARS,
+            &mut errors,
+        );
+        self.open_threads = validate_non_blank_strings(
+            "open_threads",
+            &self.open_threads,
+            0,
+            MAX_WEEKLY_REVIEW_ITEMS,
+            MAX_WEEKLY_NOTE_CHARS,
+            &mut errors,
+        );
+
+        if self.week_start.weekday() != Weekday::Mon {
+            errors.push(FieldError::new("week_start", "Must be a Monday."));
+        }
+        if self.week_end != self.week_start + Duration::days(6) {
+            errors.push(FieldError::new(
+                "week_end",
+                "Must be the Sunday 6 days after week_start.",
+            ));
+        }
+        if !self.is_model_interpretation {
+            errors.push(FieldError::new(
+                "is_model_interpretation",
+                "Weekly Reviews must always be labeled as model interpretations.",
+            ));
+        }
+        if self.source_entry_ids.is_empty() {
+            errors.push(FieldError::new(
+                "source_entry_ids",
+                "Must contain at least 1 source Entry ID.",
+            ));
+        }
+        if self.source_entry_count != self.source_entry_ids.len() {
+            errors.push(FieldError::new(
+                "source_entry_count",
+                "Must match source_entry_ids length.",
+            ));
+        }
+        if self.source_fingerprint.trim().is_empty() {
+            errors.push(FieldError::new("source_fingerprint", "Must not be blank."));
+        }
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        self.title = self.title.trim().to_string();
+        self.overview = self.overview.trim().to_string();
+        if self.interpretation_label.trim().is_empty() {
+            self.interpretation_label = WEEKLY_REVIEW_INTERPRETATION_LABEL.to_string();
+        }
+        Ok(self)
+    }
+}
+
+/// Response of `GET /weekly-reviews/settings` and `PUT /weekly-reviews/settings`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WeeklyReviewSettings {
+    pub enabled: bool,
+}
+
+/// Request body of `PUT /weekly-reviews/settings`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeeklyReviewSettingsRequest {
+    pub enabled: bool,
+}
+
+/// Request body of `POST /weekly-reviews/{week_start}/regenerate`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeeklyReviewRegenerateRequest {
+    pub confirmed: bool,
+}
+
+/// Response of `GET /weekly-reviews`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WeeklyReviewListResponse {
+    pub enabled: bool,
+    pub reviews: Vec<WeeklyReview>,
+}
+
+/// Response of `POST /weekly-reviews/sync`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WeeklyReviewSyncResponse {
+    pub enabled: bool,
+    pub generated_weeks: Vec<NaiveDate>,
+    pub reviews: Vec<WeeklyReview>,
+    pub error: Option<String>,
 }

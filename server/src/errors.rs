@@ -151,6 +151,36 @@ impl ApiError {
             fields: None,
         }
     }
+
+    pub fn weekly_reviews_disabled() -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "WEEKLY_REVIEWS_DISABLED",
+            message: "Weekly Reviews are currently disabled.".to_string(),
+            retryable: false,
+            fields: None,
+        }
+    }
+
+    pub fn confirmation_required(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "CONFIRMATION_REQUIRED",
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
+
+    pub fn no_source_entries(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "NO_SOURCE_ENTRIES",
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
 }
 
 fn summarize_validation_errors(fields: &[FieldError]) -> String {

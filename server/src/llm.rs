@@ -7,13 +7,14 @@
 
 use std::time::{Duration, Instant};
 
+use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{error, warn};
 
 use crate::config::Settings;
 use crate::errors::ApiError;
-use crate::models::Draft;
+use crate::models::{Draft, Entry, MAX_WEEKLY_REVIEW_ITEMS, WeeklyReviewDraft};
 
 const SYSTEM_PROMPT: &str = concat!(
     "You are a thoughtful, non-judgmental journaling assistant. The author ",
@@ -30,6 +31,22 @@ const SYSTEM_PROMPT: &str = concat!(
     "- tags: array of 3-5 lowercase topic tags\n",
     "- action_items: array of any tasks or commitments the author mentioned ",
     "(empty if none)"
+);
+
+const WEEKLY_REVIEW_SYSTEM_PROMPT: &str = concat!(
+    "You are a thoughtful, non-judgmental journaling assistant producing a ",
+    "Weekly Review across one Monday–Sunday week of Journal Days. Your output ",
+    "is explicitly a model interpretation, not a journal entry. Never advise, ",
+    "diagnose, score, or invent events that are not present in the provided ",
+    "Entries. Synthesize recurring themes, notable moments, and open threads ",
+    "grounding every observation in the Entries provided.\n",
+    "Return ONLY a JSON object with these fields:\n",
+    "- title: a short, descriptive title for the week (max 10 words)\n",
+    "- overview: a clear, grounded 2-4 sentence synthesis of the week\n",
+    "- themes: array of 1-8 concise recurring themes from the week\n",
+    "- highlights: array of 0-8 notable moments or shifts from the week\n",
+    "- open_threads: array of 0-8 unresolved questions, tensions, or ",
+    "commitments mentioned across the week (empty if none)"
 );
 
 #[derive(Debug)]
@@ -78,7 +95,8 @@ pub async fn process_transcript(
         json!({ "role": "user", "content": build_user_prompt(transcript, existing_tags, prompt) }),
     ];
 
-    let first_content = complete_chat(client, settings, &messages, deadline).await?;
+    let first_content =
+        complete_chat(client, settings, &messages, deadline, "draft", draft_json_schema()).await?;
     match parse_and_validate_draft(&first_content) {
         Ok(draft) => Ok(draft),
         Err(first_err) => {
@@ -86,13 +104,154 @@ pub async fn process_transcript(
             messages.push(json!({ "role": "assistant", "content": first_content }));
             messages.push(json!({ "role": "user", "content": build_repair_prompt(&first_err) }));
 
-            let repaired_content = complete_chat(client, settings, &messages, deadline).await?;
+            let repaired_content = complete_chat(
+                client,
+                settings,
+                &messages,
+                deadline,
+                "draft",
+                draft_json_schema(),
+            )
+            .await?;
             parse_and_validate_draft(&repaired_content).map_err(|repair_err| {
                 error!("Draft still invalid after repair attempt: {repair_err}");
                 ProcessingError::Failed
             })
         }
     }
+}
+
+/// Generate a Weekly Review interpretation across one week's Entries via `llama-server`.
+pub async fn generate_weekly_review(
+    client: &reqwest::Client,
+    settings: &Settings,
+    week_start: NaiveDate,
+    week_end: NaiveDate,
+    entries: &[(NaiveDate, Entry)],
+) -> Result<WeeklyReviewDraft, ProcessingError> {
+    if entries.is_empty() {
+        return Err(ProcessingError::Failed);
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(settings.process_timeout_ms);
+    let mut messages = vec![
+        json!({ "role": "system", "content": WEEKLY_REVIEW_SYSTEM_PROMPT }),
+        json!({
+            "role": "user",
+            "content": build_weekly_review_user_prompt(week_start, week_end, entries)
+        }),
+    ];
+
+    let first_content = complete_chat(
+        client,
+        settings,
+        &messages,
+        deadline,
+        "weekly_review",
+        weekly_review_json_schema(),
+    )
+    .await?;
+    match parse_and_validate_weekly_review(&first_content) {
+        Ok(draft) => Ok(draft),
+        Err(first_err) => {
+            warn!("Weekly Review failed validation; retrying with repair prompt: {first_err}");
+            messages.push(json!({ "role": "assistant", "content": first_content }));
+            messages.push(json!({
+                "role": "user",
+                "content": build_weekly_review_repair_prompt(&first_err)
+            }));
+
+            let repaired_content = complete_chat(
+                client,
+                settings,
+                &messages,
+                deadline,
+                "weekly_review",
+                weekly_review_json_schema(),
+            )
+            .await?;
+            parse_and_validate_weekly_review(&repaired_content).map_err(|repair_err| {
+                error!("Weekly Review still invalid after repair attempt: {repair_err}");
+                ProcessingError::Failed
+            })
+        }
+    }
+}
+
+fn build_weekly_review_user_prompt(
+    week_start: NaiveDate,
+    week_end: NaiveDate,
+    entries: &[(NaiveDate, Entry)],
+) -> String {
+    let mut lines = vec![
+        format!(
+            "Week (Monday–Sunday Journal Days): {} to {}",
+            week_start.format("%Y-%m-%d"),
+            week_end.format("%Y-%m-%d")
+        ),
+        format!("Total Entries: {}", entries.len()),
+        String::new(),
+        "Entries in chronological order:".to_string(),
+    ];
+    for (journal_day, entry) in entries {
+        lines.push(format!(
+            "- Journal Day: {} ({})",
+            journal_day.format("%Y-%m-%d"),
+            journal_day.format("%A")
+        ));
+        lines.push(format!("  Title: {}", entry.title));
+        let mood_str = serde_json::to_value(entry.mood)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "neutral".to_string());
+        lines.push(format!("  Mood: {mood_str}"));
+        lines.push(format!("  Tags: {}", entry.tags.join(", ")));
+        if let Some(ref prompt) = entry.prompt {
+            lines.push(format!("  Prompt: {prompt}"));
+        }
+        lines.push(format!("  Summary: {}", entry.summary));
+        if !entry.action_items.is_empty() {
+            lines.push(format!("  Action items: {}", entry.action_items.join("; ")));
+        }
+    }
+    lines.join("\n")
+}
+
+fn build_weekly_review_repair_prompt(error_summary: &str) -> String {
+    format!(
+        "That response was not a valid Weekly Review. Error:\n{error_summary}\n\n\
+        Respond again with ONLY the corrected JSON object, with exactly the \
+        fields title, overview, themes (1-{MAX_WEEKLY_REVIEW_ITEMS} non-blank items), \
+        highlights, open_threads."
+    )
+}
+
+fn weekly_review_json_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "title": { "type": "string", "minLength": 1 },
+            "overview": { "type": "string", "minLength": 1 },
+            "themes": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 },
+                "minItems": 1,
+                "maxItems": MAX_WEEKLY_REVIEW_ITEMS
+            },
+            "highlights": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 },
+                "maxItems": MAX_WEEKLY_REVIEW_ITEMS
+            },
+            "open_threads": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 },
+                "maxItems": MAX_WEEKLY_REVIEW_ITEMS
+            }
+        },
+        "required": ["title", "overview", "themes", "highlights", "open_threads"]
+    })
 }
 
 fn build_user_prompt(transcript: &str, existing_tags: &[String], prompt: Option<&str>) -> String {
@@ -159,6 +318,8 @@ async fn complete_chat(
     settings: &Settings,
     messages: &[Value],
     deadline: Instant,
+    schema_name: &str,
+    schema: Value,
 ) -> Result<String, ProcessingError> {
     let now = Instant::now();
     if now >= deadline {
@@ -172,9 +333,9 @@ async fn complete_chat(
         "response_format": {
             "type": "json_schema",
             "json_schema": {
-                "name": "draft",
+                "name": schema_name,
                 "strict": true,
-                "schema": draft_json_schema()
+                "schema": schema
             }
         }
     });
@@ -230,6 +391,18 @@ async fn complete_chat(
 
 fn parse_and_validate_draft(content: &str) -> Result<Draft, String> {
     let draft: Draft =
+        serde_json::from_str(content).map_err(|err| format!("JSON parse error: {err}"))?;
+    draft.validate_and_normalize().map_err(|fields| {
+        fields
+            .into_iter()
+            .map(|f| format!("{}: {}", f.field, f.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
+fn parse_and_validate_weekly_review(content: &str) -> Result<WeeklyReviewDraft, String> {
+    let draft: WeeklyReviewDraft =
         serde_json::from_str(content).map_err(|err| format!("JSON parse error: {err}"))?;
     draft.validate_and_normalize().map_err(|fields| {
         fields

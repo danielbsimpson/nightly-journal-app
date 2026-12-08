@@ -11,9 +11,9 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 use uuid::Uuid;
@@ -22,20 +22,29 @@ use crate::config::Settings;
 use crate::errors::{ApiError, FieldError};
 use crate::index::EntryIndex;
 use crate::journal::{
-    delete_entry, initialize_journal_directories, journal_day_for, load_entry, save_entry,
-    update_entry,
+    delete_entry, initialize_journal_directories, journal_day_for, load_all_entries, load_entry,
+    save_entry, update_entry,
 };
 use crate::llm::process_transcript;
 use crate::models::{
     Draft, Entry, EntryCreate, EntryDetail, EntryMetadata, EntryUpdate, Insights,
     MAX_EXISTING_TAGS, MAX_QUERY_CHARS, MAX_TAG_CHARS, Mood, ProcessRequest,
-    TranscriptionResponse,
+    TranscriptionResponse, WeeklyReview, WeeklyReviewListResponse,
+    WeeklyReviewRegenerateRequest, WeeklyReviewSettings, WeeklyReviewSettingsRequest,
+    WeeklyReviewSyncResponse,
 };
 use crate::prompts::DEFAULT_PROMPTS;
 use crate::pwa::serve_pwa;
 use crate::sidecar::SidecarSupervisor;
 use crate::stt::transcribe_recording;
 use crate::tls::TlsMaterial;
+use crate::weekly_reviews::{
+    RegenerateError, delete_review as delete_weekly_review,
+    is_enabled as is_weekly_reviews_enabled, list_reviews as list_weekly_reviews,
+    load_review as load_weekly_review, mark_week_outdated,
+    regenerate_review as regenerate_weekly_review, set_enabled as set_weekly_reviews_enabled,
+    sync_completed_weeks, week_start_for,
+};
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
@@ -136,6 +145,20 @@ pub fn build_app_with_supervisor_clock_and_tls(
         .route("/tags", get(list_tags))
         .route("/insights", get(get_insights))
         .route(
+            "/weekly-reviews/settings",
+            get(get_weekly_reviews_settings).put(update_weekly_reviews_settings),
+        )
+        .route("/weekly-reviews", get(get_weekly_reviews))
+        .route("/weekly-reviews/sync", post(sync_weekly_reviews))
+        .route(
+            "/weekly-reviews/{week_start}/regenerate",
+            post(regenerate_weekly_review_handler),
+        )
+        .route(
+            "/weekly-reviews/{week_start}",
+            delete(remove_weekly_review),
+        )
+        .route(
             "/transcribe",
             post(transcribe).layer(DefaultBodyLimit::max(max_upload_body)),
         )
@@ -183,6 +206,29 @@ fn map_json_rejection(rejection: JsonRejection) -> ApiError {
 
 fn map_uuid_path_rejection(_rejection: PathRejection) -> ApiError {
     ApiError::validation(vec![FieldError::new("entry_id", "Must be a valid UUID.")])
+}
+
+fn map_week_start_path_rejection(_rejection: PathRejection) -> ApiError {
+    ApiError::validation(vec![FieldError::new(
+        "week_start",
+        "Must be a valid Monday date in YYYY-MM-DD format.",
+    )])
+}
+
+fn validate_monday_week_start(week_start: NaiveDate) -> Result<(), ApiError> {
+    if week_start.weekday() != Weekday::Mon {
+        return Err(ApiError::validation(vec![FieldError::new(
+            "week_start",
+            "week_start must be a Monday.",
+        )]));
+    }
+    Ok(())
+}
+
+fn mark_entry_week_outdated(state: &AppState, entry: &Entry) {
+    let day = journal_day_for(entry.created_at, state.settings.day_boundary_hour);
+    let week_start = week_start_for(day);
+    mark_week_outdated(&state.settings.journals_dir, week_start, (state.clock)());
 }
 
 fn resolve_tls_material(state: &AppState) -> Result<Arc<TlsMaterial>, ApiError> {
@@ -292,7 +338,7 @@ async fn cors_middleware(req: Request, next: Next) -> Response {
             attach_cors_headers(headers, origin_val);
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
-                HeaderValue::from_static("GET, POST, PATCH, DELETE, OPTIONS"),
+                HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
@@ -545,6 +591,150 @@ async fn get_insights(State(state): State<Arc<AppState>>) -> Json<Insights> {
     Json(insights)
 }
 
+async fn get_weekly_reviews_settings(
+    State(state): State<Arc<AppState>>,
+) -> Json<WeeklyReviewSettings> {
+    let enabled = is_weekly_reviews_enabled(
+        &state.settings.journals_dir,
+        state.settings.weekly_reviews_enabled,
+    );
+    Json(WeeklyReviewSettings { enabled })
+}
+
+async fn update_weekly_reviews_settings(
+    State(state): State<Arc<AppState>>,
+    payload: Result<Json<WeeklyReviewSettingsRequest>, JsonRejection>,
+) -> Result<Json<WeeklyReviewSettings>, ApiError> {
+    let Json(body) = payload.map_err(map_json_rejection)?;
+    let enabled = set_weekly_reviews_enabled(&state.settings.journals_dir, body.enabled)
+        .map_err(|err| {
+            error!("Could not save Weekly Reviews settings: {err}");
+            ApiError::internal("Weekly Reviews settings could not be saved.")
+        })?;
+    Ok(Json(WeeklyReviewSettings { enabled }))
+}
+
+async fn get_weekly_reviews(
+    State(state): State<Arc<AppState>>,
+) -> Json<WeeklyReviewListResponse> {
+    let enabled = is_weekly_reviews_enabled(
+        &state.settings.journals_dir,
+        state.settings.weekly_reviews_enabled,
+    );
+    if !enabled {
+        return Json(WeeklyReviewListResponse {
+            enabled: false,
+            reviews: Vec::new(),
+        });
+    }
+    let entries = load_all_entries(&state.settings.journals_dir);
+    let reviews = list_weekly_reviews(
+        &state.settings.journals_dir,
+        &entries,
+        state.settings.day_boundary_hour,
+        (state.clock)(),
+    );
+    Json(WeeklyReviewListResponse {
+        enabled: true,
+        reviews,
+    })
+}
+
+async fn sync_weekly_reviews(
+    State(state): State<Arc<AppState>>,
+) -> Json<WeeklyReviewSyncResponse> {
+    let entries = load_all_entries(&state.settings.journals_dir);
+    let result = sync_completed_weeks(
+        &state.http_client,
+        &state.settings,
+        &entries,
+        (state.clock)(),
+    )
+    .await;
+    Json(result)
+}
+
+async fn regenerate_weekly_review_handler(
+    State(state): State<Arc<AppState>>,
+    week_start: Result<Path<NaiveDate>, PathRejection>,
+    payload: Result<Json<WeeklyReviewRegenerateRequest>, JsonRejection>,
+) -> Result<Json<WeeklyReview>, ApiError> {
+    let Path(week_start) = week_start.map_err(map_week_start_path_rejection)?;
+    let Json(body) = payload.map_err(map_json_rejection)?;
+
+    let enabled = is_weekly_reviews_enabled(
+        &state.settings.journals_dir,
+        state.settings.weekly_reviews_enabled,
+    );
+    if !enabled {
+        return Err(ApiError::weekly_reviews_disabled());
+    }
+    validate_monday_week_start(week_start)?;
+    if !body.confirmed {
+        return Err(ApiError::confirmation_required(
+            "Explicit confirmation is required before regenerating a Weekly Review.",
+        ));
+    }
+    if load_weekly_review(&state.settings.journals_dir, week_start).is_none() {
+        return Err(ApiError::not_found("Weekly Review not found."));
+    }
+
+    let entries = load_all_entries(&state.settings.journals_dir);
+    match regenerate_weekly_review(
+        &state.http_client,
+        &state.settings,
+        week_start,
+        &entries,
+        (state.clock)(),
+    )
+    .await
+    {
+        Ok(review) => Ok(Json(review)),
+        Err(RegenerateError::InvalidWeekStart) => Err(ApiError::validation(vec![FieldError::new(
+            "week_start",
+            "week_start must be a Monday.",
+        )])),
+        Err(RegenerateError::NoSourceEntries) => Err(ApiError::no_source_entries(
+            "Cannot regenerate this Weekly Review because no Entries remain in that week.",
+        )),
+        Err(RegenerateError::Processing(err)) => Err(ApiError::from(err)),
+        Err(RegenerateError::Io(err)) => {
+            error!("Could not save regenerated Weekly Review {week_start}: {err}");
+            Err(ApiError::internal(
+                "The regenerated Weekly Review could not be saved.",
+            ))
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct DeleteWeeklyReviewResponse {
+    week_start: String,
+    status: &'static str,
+}
+
+async fn remove_weekly_review(
+    State(state): State<Arc<AppState>>,
+    week_start: Result<Path<NaiveDate>, PathRejection>,
+) -> Result<Json<DeleteWeeklyReviewResponse>, ApiError> {
+    let Path(week_start) = week_start.map_err(map_week_start_path_rejection)?;
+    validate_monday_week_start(week_start)?;
+
+    let trashed = delete_weekly_review(&state.settings.journals_dir, week_start).map_err(|err| {
+        error!("Could not delete Weekly Review {week_start}: {err}");
+        ApiError::internal("The Weekly Review could not be deleted.")
+    })?;
+
+    if trashed.is_none() {
+        return Err(ApiError::not_found("Weekly Review not found."));
+    }
+
+    Ok(Json(DeleteWeeklyReviewResponse {
+        week_start: week_start.format("%Y-%m-%d").to_string(),
+        status: "deleted",
+    }))
+}
+
 async fn create_entry(
     State(state): State<Arc<AppState>>,
     payload: Result<Json<EntryCreate>, JsonRejection>,
@@ -564,6 +754,7 @@ async fn create_entry(
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .upsert(&entry);
+    mark_entry_week_outdated(&state, &entry);
 
     Ok((StatusCode::CREATED, Json(entry)))
 }
@@ -600,6 +791,7 @@ async fn edit_entry(
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .upsert(&updated);
+    mark_entry_week_outdated(&state, &updated);
 
     let journal_day = journal_day_for(updated.created_at, state.settings.day_boundary_hour);
     Ok(Json(EntryDetail::from_entry(updated, journal_day)))
@@ -616,6 +808,7 @@ async fn remove_entry(
     entry_id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<DeleteEntryResponse>, ApiError> {
     let Path(entry_id) = entry_id.map_err(map_uuid_path_rejection)?;
+    let existing = load_entry(entry_id, &state.settings.journals_dir);
     let trashed = delete_entry(entry_id, &state.settings.journals_dir)
         .map_err(|err| {
             error!("Could not delete Entry {}: {}", entry_id, err);
@@ -631,6 +824,9 @@ async fn remove_entry(
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .remove(entry_id);
+    if let Some(entry) = existing {
+        mark_entry_week_outdated(&state, &entry);
+    }
 
     Ok(Json(DeleteEntryResponse {
         id: entry_id.to_string(),

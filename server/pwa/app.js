@@ -31,6 +31,13 @@ const state = {
   entries: [],
   tags: [],
   insights: null,
+  weeklyReviews: {
+    enabled: false,
+    reviews: [],
+    busy: false,
+    error: "",
+    status: "",
+  },
   prompts: [],
   promptIndex: 0,
   usePrompt: true,
@@ -140,6 +147,13 @@ const els = {
   insightsMoodChart: document.getElementById("insights-mood-chart"),
   insightsTagsSection: document.getElementById("insights-tags-section"),
   insightsTagsList: document.getElementById("insights-tags-list"),
+
+  weeklyReviewsToggle: document.getElementById("weekly-reviews-toggle"),
+  weeklyReviewsToolbar: document.getElementById("weekly-reviews-toolbar"),
+  weeklyReviewsSyncBtn: document.getElementById("weekly-reviews-sync-btn"),
+  weeklyReviewsError: document.getElementById("weekly-reviews-error"),
+  weeklyReviewsStatus: document.getElementById("weekly-reviews-status"),
+  weeklyReviewsList: document.getElementById("weekly-reviews-list"),
 
   healthOverall: document.getElementById("health-overall"),
   healthTranscription: document.getElementById("health-transcription"),
@@ -265,6 +279,7 @@ function setOnlineStatus(isOnline) {
     loadTags();
     loadPrompts();
     loadInsights();
+    loadWeeklyReviews();
   }
 }
 
@@ -725,6 +740,347 @@ async function loadInsights() {
   }
 }
 
+function renderWeeklyReviews() {
+  const { enabled, reviews, busy, error, status } = state.weeklyReviews;
+
+  els.weeklyReviewsToggle.setAttribute("aria-checked", String(enabled));
+  els.weeklyReviewsToggle.textContent = enabled ? "On" : "Off";
+  els.weeklyReviewsToggle.disabled = busy;
+  els.weeklyReviewsToolbar.hidden = !enabled;
+  els.weeklyReviewsSyncBtn.disabled = busy;
+
+  if (error) {
+    els.weeklyReviewsError.textContent = error;
+    els.weeklyReviewsError.hidden = false;
+  } else {
+    els.weeklyReviewsError.textContent = "";
+    els.weeklyReviewsError.hidden = true;
+  }
+
+  if (status) {
+    els.weeklyReviewsStatus.textContent = status;
+    els.weeklyReviewsStatus.hidden = false;
+  } else if (enabled && reviews.length === 0 && !busy) {
+    els.weeklyReviewsStatus.textContent =
+      "No completed Monday–Sunday Weekly Reviews yet. Completed weeks with Entries will appear after syncing.";
+    els.weeklyReviewsStatus.hidden = false;
+  } else {
+    els.weeklyReviewsStatus.textContent = "";
+    els.weeklyReviewsStatus.hidden = true;
+  }
+
+  els.weeklyReviewsList.textContent = "";
+  els.weeklyReviewsList.hidden = !enabled || reviews.length === 0;
+  if (!enabled || reviews.length === 0) {
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const review of reviews) {
+    const card = document.createElement("article");
+    card.className = "weekly-review-card";
+    card.dataset.weekStart = review.week_start;
+    card.dataset.outdated = String(Boolean(review.outdated));
+
+    const meta = document.createElement("div");
+    meta.className = "weekly-review-meta";
+
+    const range = document.createElement("span");
+    range.className = "weekly-review-range";
+    range.textContent = `${review.week_start} – ${review.week_end}`;
+    meta.appendChild(range);
+
+    const interpBadge = document.createElement("span");
+    interpBadge.className = "interpretation-badge";
+    interpBadge.textContent = review.interpretation_label || "Model interpretation";
+    meta.appendChild(interpBadge);
+
+    if (review.outdated) {
+      const outdatedBadge = document.createElement("span");
+      outdatedBadge.className = "outdated-badge";
+      outdatedBadge.textContent = "Outdated";
+      meta.appendChild(outdatedBadge);
+    }
+
+    const title = document.createElement("h3");
+    title.className = "weekly-review-title";
+    title.textContent = review.title;
+
+    const source = document.createElement("p");
+    source.className = "weekly-review-source";
+    source.textContent =
+      review.source_entry_count === 1
+        ? "Based on 1 Entry"
+        : `Based on ${review.source_entry_count} Entries`;
+
+    const overview = document.createElement("p");
+    overview.className = "weekly-review-overview";
+    overview.textContent = review.overview;
+
+    card.append(meta, title, source, overview);
+
+    if (Array.isArray(review.themes) && review.themes.length > 0) {
+      const themesRow = document.createElement("div");
+      themesRow.className = "tag-list";
+      for (const theme of review.themes) {
+        const pill = document.createElement("span");
+        pill.className = "tag-pill";
+        pill.textContent = theme;
+        themesRow.appendChild(pill);
+      }
+      card.appendChild(themesRow);
+    }
+
+    if (Array.isArray(review.highlights) && review.highlights.length > 0) {
+      const section = document.createElement("div");
+      const heading = document.createElement("h4");
+      heading.className = "weekly-review-subhead";
+      heading.textContent = "Highlights";
+      const list = document.createElement("ul");
+      list.className = "weekly-review-bullets";
+      for (const item of review.highlights) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        list.appendChild(li);
+      }
+      section.append(heading, list);
+      card.appendChild(section);
+    }
+
+    if (Array.isArray(review.open_threads) && review.open_threads.length > 0) {
+      const section = document.createElement("div");
+      const heading = document.createElement("h4");
+      heading.className = "weekly-review-subhead";
+      heading.textContent = "Open Threads";
+      const list = document.createElement("ul");
+      list.className = "weekly-review-bullets";
+      for (const item of review.open_threads) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        list.appendChild(li);
+      }
+      section.append(heading, list);
+      card.appendChild(section);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "weekly-review-actions";
+
+    const regenBtn = document.createElement("button");
+    regenBtn.type = "button";
+    regenBtn.className = "btn-secondary";
+    regenBtn.dataset.action = "regenerate";
+    regenBtn.textContent = "Regenerate";
+    regenBtn.disabled = busy;
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "btn-danger-ghost";
+    deleteBtn.dataset.action = "delete";
+    deleteBtn.textContent = "Delete";
+    deleteBtn.disabled = busy;
+
+    actions.append(regenBtn, deleteBtn);
+
+    const regenConfirm = document.createElement("div");
+    regenConfirm.className = "confirm-bar";
+    regenConfirm.dataset.confirm = "regenerate";
+    regenConfirm.setAttribute("role", "alert");
+    regenConfirm.hidden = true;
+    const regenCopy = document.createElement("span");
+    regenCopy.textContent = "Replace this Weekly Review with a fresh model interpretation?";
+    const regenConfirmActions = document.createElement("div");
+    regenConfirmActions.className = "confirm-bar-actions";
+    const confirmRegenBtn = document.createElement("button");
+    confirmRegenBtn.type = "button";
+    confirmRegenBtn.className = "btn-primary";
+    confirmRegenBtn.dataset.confirmAction = "regenerate";
+    confirmRegenBtn.textContent = "Confirm regenerate";
+    const cancelRegenBtn = document.createElement("button");
+    cancelRegenBtn.type = "button";
+    cancelRegenBtn.className = "btn-secondary";
+    cancelRegenBtn.textContent = "Cancel";
+    regenConfirmActions.append(confirmRegenBtn, cancelRegenBtn);
+    regenConfirm.append(regenCopy, regenConfirmActions);
+
+    const deleteConfirm = document.createElement("div");
+    deleteConfirm.className = "confirm-bar";
+    deleteConfirm.dataset.confirm = "delete";
+    deleteConfirm.setAttribute("role", "alert");
+    deleteConfirm.hidden = true;
+    const deleteCopy = document.createElement("span");
+    deleteCopy.textContent = "Move this Weekly Review to trash?";
+    const deleteConfirmActions = document.createElement("div");
+    deleteConfirmActions.className = "confirm-bar-actions";
+    const confirmDeleteBtn = document.createElement("button");
+    confirmDeleteBtn.type = "button";
+    confirmDeleteBtn.className = "btn-danger";
+    confirmDeleteBtn.dataset.confirmAction = "delete";
+    confirmDeleteBtn.textContent = "Confirm delete";
+    const cancelDeleteBtn = document.createElement("button");
+    cancelDeleteBtn.type = "button";
+    cancelDeleteBtn.className = "btn-secondary";
+    cancelDeleteBtn.textContent = "Cancel";
+    deleteConfirmActions.append(confirmDeleteBtn, cancelDeleteBtn);
+    deleteConfirm.append(deleteCopy, deleteConfirmActions);
+
+    regenBtn.addEventListener("click", () => {
+      deleteConfirm.hidden = true;
+      regenConfirm.hidden = false;
+    });
+    cancelRegenBtn.addEventListener("click", () => {
+      regenConfirm.hidden = true;
+    });
+    confirmRegenBtn.addEventListener("click", () => {
+      regenerateWeeklyReview(review.week_start);
+    });
+
+    deleteBtn.addEventListener("click", () => {
+      regenConfirm.hidden = true;
+      deleteConfirm.hidden = false;
+    });
+    cancelDeleteBtn.addEventListener("click", () => {
+      deleteConfirm.hidden = true;
+    });
+    confirmDeleteBtn.addEventListener("click", () => {
+      deleteWeeklyReview(review.week_start);
+    });
+
+    card.append(actions, regenConfirm, deleteConfirm);
+    fragment.appendChild(card);
+  }
+
+  els.weeklyReviewsList.appendChild(fragment);
+}
+
+async function loadWeeklyReviews() {
+  try {
+    const data = await apiFetch("/weekly-reviews");
+    state.weeklyReviews.enabled = Boolean(data.enabled);
+    state.weeklyReviews.reviews = Array.isArray(data.reviews) ? data.reviews : [];
+    state.weeklyReviews.error = "";
+    renderWeeklyReviews();
+  } catch (err) {
+    state.weeklyReviews.error = !state.online
+      ? "Laptop offline — unable to load Weekly Reviews."
+      : err.message || "Failed to load Weekly Reviews.";
+    renderWeeklyReviews();
+  }
+}
+
+async function toggleWeeklyReviews() {
+  if (state.weeklyReviews.busy) return;
+  const nextEnabled = !state.weeklyReviews.enabled;
+  state.weeklyReviews.busy = true;
+  state.weeklyReviews.error = "";
+  state.weeklyReviews.status = nextEnabled
+    ? "Enabling Weekly Reviews…"
+    : "Disabling Weekly Reviews…";
+  renderWeeklyReviews();
+
+  try {
+    const updated = await apiFetch("/weekly-reviews/settings", {
+      method: "PUT",
+      body: JSON.stringify({ enabled: nextEnabled }),
+    });
+    state.weeklyReviews.enabled = Boolean(updated.enabled);
+    state.weeklyReviews.busy = false;
+    if (state.weeklyReviews.enabled) {
+      await syncWeeklyReviews();
+    } else {
+      state.weeklyReviews.reviews = [];
+      state.weeklyReviews.status = "Weekly Reviews disabled.";
+      renderWeeklyReviews();
+    }
+  } catch (err) {
+    state.weeklyReviews.busy = false;
+    state.weeklyReviews.status = "";
+    state.weeklyReviews.error = err.message || "Could not update Weekly Reviews setting.";
+    renderWeeklyReviews();
+  }
+}
+
+async function syncWeeklyReviews() {
+  if (state.weeklyReviews.busy) return;
+  state.weeklyReviews.busy = true;
+  state.weeklyReviews.error = "";
+  state.weeklyReviews.status = "Syncing completed weeks…";
+  renderWeeklyReviews();
+
+  try {
+    const result = await apiFetch("/weekly-reviews/sync", { method: "POST" });
+    state.weeklyReviews.enabled = Boolean(result.enabled);
+    state.weeklyReviews.reviews = Array.isArray(result.reviews) ? result.reviews : [];
+    state.weeklyReviews.error = result.error || "";
+    const generated = Array.isArray(result.generated_weeks)
+      ? result.generated_weeks.length
+      : 0;
+    if (generated > 0) {
+      state.weeklyReviews.status =
+        generated === 1
+          ? "Generated 1 Weekly Review."
+          : `Generated ${generated} Weekly Reviews.`;
+    } else if (!result.error && state.weeklyReviews.reviews.length > 0) {
+      state.weeklyReviews.status = "Weekly Reviews are up to date.";
+    } else {
+      state.weeklyReviews.status = "";
+    }
+  } catch (err) {
+    state.weeklyReviews.status = "";
+    state.weeklyReviews.error = err.message || "Could not sync Weekly Reviews.";
+  } finally {
+    state.weeklyReviews.busy = false;
+    renderWeeklyReviews();
+  }
+}
+
+async function regenerateWeeklyReview(weekStart) {
+  if (state.weeklyReviews.busy) return;
+  state.weeklyReviews.busy = true;
+  state.weeklyReviews.error = "";
+  state.weeklyReviews.status = `Regenerating Weekly Review for ${weekStart}…`;
+  renderWeeklyReviews();
+
+  try {
+    const updated = await apiFetch(`/weekly-reviews/${weekStart}/regenerate`, {
+      method: "POST",
+      body: JSON.stringify({ confirmed: true }),
+    });
+    state.weeklyReviews.reviews = state.weeklyReviews.reviews.map((item) =>
+      item.week_start === weekStart ? updated : item
+    );
+    state.weeklyReviews.status = `Regenerated Weekly Review for ${weekStart}.`;
+  } catch (err) {
+    state.weeklyReviews.status = "";
+    state.weeklyReviews.error = err.message || "Could not regenerate Weekly Review.";
+  } finally {
+    state.weeklyReviews.busy = false;
+    renderWeeklyReviews();
+  }
+}
+
+async function deleteWeeklyReview(weekStart) {
+  if (state.weeklyReviews.busy) return;
+  state.weeklyReviews.busy = true;
+  state.weeklyReviews.error = "";
+  state.weeklyReviews.status = `Deleting Weekly Review for ${weekStart}…`;
+  renderWeeklyReviews();
+
+  try {
+    await apiFetch(`/weekly-reviews/${weekStart}`, { method: "DELETE" });
+    state.weeklyReviews.reviews = state.weeklyReviews.reviews.filter(
+      (item) => item.week_start !== weekStart
+    );
+    state.weeklyReviews.status = `Moved Weekly Review for ${weekStart} to trash.`;
+  } catch (err) {
+    state.weeklyReviews.status = "";
+    state.weeklyReviews.error = err.message || "Could not delete Weekly Review.";
+  } finally {
+    state.weeklyReviews.busy = false;
+    renderWeeklyReviews();
+  }
+}
+
 async function loadHealth() {
   try {
     const health = await apiFetch("/health");
@@ -1097,7 +1453,7 @@ async function submitDraftForm(event) {
       body: JSON.stringify(payload),
     });
     resetDraftSession();
-    await Promise.all([loadEntries(), loadTags(), loadInsights()]);
+    await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
     switchTab("entries");
     await openEntryDetail(saved.id);
   } catch (err) {
@@ -1223,7 +1579,7 @@ async function submitEditForm(event) {
       body: JSON.stringify(payload),
     });
     renderEntryDetail(updated);
-    await Promise.all([loadEntries(), loadTags(), loadInsights()]);
+    await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
   } catch (err) {
     els.detailError.textContent = err.message || "Could not save changes.";
     els.detailError.hidden = false;
@@ -1236,7 +1592,7 @@ async function confirmDeleteEntry() {
   try {
     await apiFetch(`/entries/${state.activeEntry.id}`, { method: "DELETE" });
     closeEntryDetail();
-    await Promise.all([loadEntries(), loadTags(), loadInsights()]);
+    await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
   } catch (err) {
     els.detailError.textContent = err.message || "Could not delete entry.";
     els.detailError.hidden = false;
@@ -1261,6 +1617,7 @@ function switchTab(tabName) {
     loadHealth();
   } else if (tabName === "insights") {
     loadInsights();
+    loadWeeklyReviews();
   }
 }
 
@@ -1329,6 +1686,13 @@ function bindEvents() {
 
   els.offlineRetryBtn.addEventListener("click", refreshAll);
 
+  if (els.weeklyReviewsToggle) {
+    els.weeklyReviewsToggle.addEventListener("click", toggleWeeklyReviews);
+  }
+  if (els.weeklyReviewsSyncBtn) {
+    els.weeklyReviewsSyncBtn.addEventListener("click", syncWeeklyReviews);
+  }
+
   if (els.serverUrlForm) {
     els.serverUrlForm.addEventListener("submit", handleServerUrlSubmit);
   }
@@ -1347,6 +1711,7 @@ async function refreshAll() {
     loadTags(),
     loadPrompts(),
     loadInsights(),
+    loadWeeklyReviews(),
   ]);
 }
 
