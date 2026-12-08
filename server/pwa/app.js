@@ -60,6 +60,11 @@ const state = {
     revoked: false,
     device: null,
   },
+  vault: {
+    enabled: false,
+    locked: false,
+    idleLockSecs: 900,
+  },
 };
 
 const els = {
@@ -83,6 +88,15 @@ const els = {
   authCaProfileLink: document.getElementById("auth-ca-profile-link"),
   deviceSessionCopy: document.getElementById("device-session-copy"),
   openAdminUiLink: document.getElementById("open-admin-ui-link"),
+  vaultGate: document.getElementById("vault-gate"),
+  vaultGateError: document.getElementById("vault-gate-error"),
+  vaultGateStatus: document.getElementById("vault-gate-status"),
+  vaultUnlockForm: document.getElementById("vault-unlock-form"),
+  vaultPassphraseInput: document.getElementById("vault-passphrase-input"),
+  vaultUnlockSubmitBtn: document.getElementById("vault-unlock-submit-btn"),
+  vaultSettingsCopy: document.getElementById("vault-settings-copy"),
+  vaultSettingsError: document.getElementById("vault-settings-error"),
+  pwaLockJournalBtn: document.getElementById("pwa-lock-journal-btn"),
 
   tabButtons: Array.from(document.querySelectorAll(".tab-btn")),
   tabPanels: Array.from(document.querySelectorAll("[data-tab-panel]")),
@@ -305,11 +319,15 @@ function setOnlineStatus(isOnline) {
   els.connectionLabel.textContent = isOnline ? "Laptop online" : "Laptop offline";
   if (wasOffline && isOnline) {
     if (state.auth.authenticated) {
-      loadEntries();
-      loadTags();
-      loadPrompts();
-      loadInsights();
-      loadWeeklyReviews();
+      checkVaultStatus().then((unlocked) => {
+        if (unlocked) {
+          loadEntries();
+          loadTags();
+          loadPrompts();
+          loadInsights();
+          loadWeeklyReviews();
+        }
+      });
     } else {
       checkAuthSession();
     }
@@ -352,6 +370,7 @@ function showAuthGate({ revoked = false, errorMessage = "", statusMessage = "" }
 
   if (els.appMain) els.appMain.hidden = true;
   if (els.bottomTabBar) els.bottomTabBar.hidden = true;
+  if (els.vaultGate) els.vaultGate.hidden = true;
   if (els.authGate) els.authGate.hidden = false;
 
   if (els.authGateTitle) {
@@ -372,11 +391,142 @@ function showAuthGate({ revoked = false, errorMessage = "", statusMessage = "" }
 
 function hideAuthGate() {
   if (els.authGate) els.authGate.hidden = true;
-  if (els.appMain) els.appMain.hidden = false;
-  if (els.bottomTabBar) els.bottomTabBar.hidden = false;
+  if (!(state.vault.enabled && state.vault.locked)) {
+    if (els.appMain) els.appMain.hidden = false;
+    if (els.bottomTabBar) els.bottomTabBar.hidden = false;
+  }
   if (els.authGateError) els.authGateError.hidden = true;
   if (els.authGateStatus) els.authGateStatus.hidden = true;
   renderDeviceSessionCard();
+}
+
+function renderVaultSettingsCard() {
+  if (!els.vaultSettingsCopy) return;
+  if (!state.vault.enabled) {
+    els.vaultSettingsCopy.textContent =
+      "Plaintext mode. Enable opt-in passphrase encryption from your laptop's localhost admin page (/admin).";
+    if (els.pwaLockJournalBtn) els.pwaLockJournalBtn.hidden = true;
+  } else if (state.vault.locked) {
+    els.vaultSettingsCopy.textContent =
+      "Journal is encrypted and currently locked.";
+    if (els.pwaLockJournalBtn) els.pwaLockJournalBtn.hidden = true;
+  } else {
+    els.vaultSettingsCopy.textContent =
+      `Encrypted at rest · Unlocked in laptop RAM (auto-locks after ${state.vault.idleLockSecs}s idle).`;
+    if (els.pwaLockJournalBtn) els.pwaLockJournalBtn.hidden = false;
+  }
+}
+
+function showVaultGate({ errorMessage = "", statusMessage = "" } = {}) {
+  state.vault.enabled = true;
+  state.vault.locked = true;
+  clearSensitiveInMemoryState();
+
+  if (els.appMain) els.appMain.hidden = true;
+  if (els.bottomTabBar) els.bottomTabBar.hidden = true;
+  if (els.vaultGate && state.auth.authenticated) {
+    els.vaultGate.hidden = false;
+  }
+  if (els.vaultGateError) {
+    els.vaultGateError.textContent = errorMessage;
+    els.vaultGateError.hidden = !errorMessage;
+  }
+  if (els.vaultGateStatus) {
+    els.vaultGateStatus.textContent = statusMessage;
+    els.vaultGateStatus.hidden = !statusMessage;
+  }
+  renderVaultSettingsCard();
+}
+
+function hideVaultGate() {
+  if (els.vaultGate) els.vaultGate.hidden = true;
+  if (state.auth.authenticated) {
+    if (els.appMain) els.appMain.hidden = false;
+    if (els.bottomTabBar) els.bottomTabBar.hidden = false;
+  }
+  if (els.vaultGateError) els.vaultGateError.hidden = true;
+  if (els.vaultGateStatus) els.vaultGateStatus.hidden = true;
+  renderVaultSettingsCard();
+}
+
+async function checkVaultStatus() {
+  try {
+    const status = await apiFetch("/vault/status", { skipVaultGate: true });
+    state.vault = {
+      enabled: Boolean(status?.enabled),
+      locked: Boolean(status?.locked),
+      idleLockSecs: Number(status?.idle_lock_secs || 900),
+    };
+    if (state.vault.enabled && state.vault.locked) {
+      showVaultGate();
+      return false;
+    }
+    hideVaultGate();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function submitVaultUnlock(rawPassphrase) {
+  const passphrase = String(rawPassphrase || "");
+  if (!passphrase) {
+    showVaultGate({ errorMessage: "Enter your journal passphrase." });
+    return false;
+  }
+
+  if (els.vaultUnlockSubmitBtn) els.vaultUnlockSubmitBtn.disabled = true;
+  if (els.vaultGateError) els.vaultGateError.hidden = true;
+  if (els.vaultGateStatus) {
+    els.vaultGateStatus.textContent = "Unlocking journal in laptop RAM…";
+    els.vaultGateStatus.hidden = false;
+  }
+
+  try {
+    const status = await apiFetch("/vault/unlock", {
+      method: "POST",
+      skipAuthGate: true,
+      skipVaultGate: true,
+      body: JSON.stringify({ passphrase }),
+    });
+    state.vault = {
+      enabled: Boolean(status?.enabled),
+      locked: Boolean(status?.locked),
+      idleLockSecs: Number(status?.idle_lock_secs || 900),
+    };
+    hideVaultGate();
+    await refreshAll();
+    return true;
+  } catch (err) {
+    showVaultGate({
+      errorMessage: err.message || "Incorrect passphrase.",
+    });
+    return false;
+  } finally {
+    if (els.vaultPassphraseInput) els.vaultPassphraseInput.value = "";
+    if (els.vaultUnlockSubmitBtn) els.vaultUnlockSubmitBtn.disabled = false;
+  }
+}
+
+async function lockJournalFromPwa() {
+  if (els.vaultSettingsError) els.vaultSettingsError.hidden = true;
+  if (els.pwaLockJournalBtn) els.pwaLockJournalBtn.disabled = true;
+  try {
+    await apiFetch("/vault/lock", {
+      method: "POST",
+      skipVaultGate: true,
+    });
+    showVaultGate({
+      statusMessage: "Journal locked. Enter your passphrase to unlock.",
+    });
+  } catch (err) {
+    if (els.vaultSettingsError) {
+      els.vaultSettingsError.textContent = err.message || "Could not lock journal.";
+      els.vaultSettingsError.hidden = false;
+    }
+  } finally {
+    if (els.pwaLockJournalBtn) els.pwaLockJournalBtn.disabled = false;
+  }
 }
 
 async function completePairing(rawToken, rawLabel) {
@@ -454,7 +604,7 @@ async function checkAuthSession() {
 }
 
 async function apiFetch(path, options = {}) {
-  const { skipAuthGate = false, ...fetchOptions } = options;
+  const { skipAuthGate = false, skipVaultGate = false, ...fetchOptions } = options;
   try {
     const isFormData =
       typeof FormData !== "undefined" && fetchOptions.body instanceof FormData;
@@ -480,6 +630,10 @@ async function apiFetch(path, options = {}) {
       if (response.status === 401 && !skipAuthGate) {
         showAuthGate({
           revoked: true,
+          errorMessage: message,
+        });
+      } else if (response.status === 423 && !skipVaultGate) {
+        showVaultGate({
           errorMessage: message,
         });
       }
@@ -1792,6 +1946,9 @@ function switchTab(tabName) {
   }
   if (tabName === "settings" || tabName === "record") {
     loadHealth();
+    if (tabName === "settings" && state.auth.authenticated) {
+      checkVaultStatus();
+    }
   } else if (tabName === "insights") {
     loadInsights();
     loadWeeklyReviews();
@@ -1894,6 +2051,15 @@ function bindEvents() {
       }
     });
   }
+  if (els.vaultUnlockForm) {
+    els.vaultUnlockForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitVaultUnlock(els.vaultPassphraseInput?.value);
+    });
+  }
+  if (els.pwaLockJournalBtn) {
+    els.pwaLockJournalBtn.addEventListener("click", lockJournalFromPwa);
+  }
 
   window.addEventListener("offline", () => setOnlineStatus(false));
   window.addEventListener("online", refreshAll);
@@ -1905,6 +2071,8 @@ async function refreshAll() {
     const ok = await checkAuthSession();
     if (!ok) return;
   }
+  const unlocked = await checkVaultStatus();
+  if (!unlocked) return;
   await Promise.all([
     loadEntries(),
     loadTags(),

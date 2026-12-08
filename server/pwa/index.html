@@ -87,6 +87,36 @@
         </div>
       </section>
 
+      <section class="auth-gate" id="vault-gate" hidden aria-label="Unlock journal">
+        <div class="card auth-gate-card">
+          <p class="eyebrow">Journal Locked</p>
+          <h1 id="vault-gate-title">Unlock your journal</h1>
+          <p class="muted-copy" id="vault-gate-copy">
+            Enter your journal passphrase to derive the key in laptop RAM. Your passphrase is never stored on this device or written to disk.
+          </p>
+          <p class="error-banner" id="vault-gate-error" role="alert" hidden></p>
+          <p class="status-line" id="vault-gate-status" role="status" aria-live="polite" hidden></p>
+          <form id="vault-unlock-form" class="edit-form" novalidate>
+            <div class="field-group">
+              <label for="vault-passphrase-input">Journal passphrase</label>
+              <input
+                id="vault-passphrase-input"
+                name="passphrase"
+                type="password"
+                placeholder="Enter passphrase"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                required
+              >
+            </div>
+            <div class="edit-form-actions">
+              <button type="submit" class="btn-primary" id="vault-unlock-submit-btn">Unlock journal</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
       <main class="app-main" id="app-main">
         <!-- Entries Tab -->
         <section class="tab-panel" id="panel-entries" data-tab-panel="entries" aria-label="Entries archive">
@@ -450,6 +480,16 @@
               >
                 Open Laptop Admin UI
               </a>
+            </div>
+          </div>
+          <div class="card" id="vault-settings-card">
+            <p class="eyebrow">Journal Encryption</p>
+            <p class="muted-copy" id="vault-settings-copy">Checking encryption status…</p>
+            <p class="error-banner" id="vault-settings-error" role="alert" hidden></p>
+            <div class="settings-card-actions">
+              <button type="button" class="btn-danger" id="pwa-lock-journal-btn" hidden>
+                Lock journal now
+              </button>
             </div>
           </div>
           <div class="card">

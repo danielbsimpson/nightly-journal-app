@@ -72,6 +72,9 @@ pub struct Settings {
 
     // QR device pairing
     pub pairing_token_ttl_secs: u64,
+
+    // Opt-in passphrase encryption (ADR-0005)
+    pub idle_lock_secs: u64,
 }
 
 impl Default for Settings {
@@ -114,6 +117,8 @@ impl Default for Settings {
             mdns_service_name: "Nightly Journal".to_string(),
 
             pairing_token_ttl_secs: crate::auth::DEFAULT_PAIRING_TOKEN_TTL_SECS,
+
+            idle_lock_secs: crate::vault::DEFAULT_IDLE_LOCK_SECS,
         }
     }
 }
@@ -378,6 +383,10 @@ impl Settings {
 
         if let Ok(val) = env::var("PAIRING_TOKEN_TTL_SECS") {
             settings.pairing_token_ttl_secs = parse_positive_u64("PAIRING_TOKEN_TTL_SECS", &val)?;
+        }
+
+        if let Ok(val) = env::var("IDLE_LOCK_SECS") {
+            settings.idle_lock_secs = parse_positive_u64("IDLE_LOCK_SECS", &val)?;
         }
 
         Ok(settings)

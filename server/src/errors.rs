@@ -211,6 +211,36 @@ impl ApiError {
             fields: None,
         }
     }
+
+    pub fn locked(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::LOCKED,
+            code: "JOURNAL_LOCKED",
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
+
+    pub fn invalid_passphrase(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "INVALID_PASSPHRASE",
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
+
+    pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code,
+            message: message.into(),
+            retryable: false,
+            fields: None,
+        }
+    }
 }
 
 fn summarize_validation_errors(fields: &[FieldError]) -> String {

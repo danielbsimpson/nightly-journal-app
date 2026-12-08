@@ -11,7 +11,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
@@ -25,10 +25,15 @@ use crate::auth::{
 };
 use crate::config::Settings;
 use crate::errors::{ApiError, FieldError};
+use crate::export::{
+    ExportFormat, SingleEntryExportFormat, entry_export_filename, render_entry_json,
+    render_entry_markdown, render_entry_pdf, render_entry_text, render_json_export,
+    render_markdown_export, render_markdown_zip_export,
+};
 use crate::index::EntryIndex;
 use crate::journal::{
-    delete_entry, initialize_journal_directories, journal_day_for, load_all_entries, load_entry,
-    save_entry, update_entry,
+    delete_entry_with_key, initialize_journal_directories, journal_day_for,
+    load_all_entries_with_key, load_entry_with_key, save_entry_with_key, update_entry_with_key,
 };
 use crate::llm::process_transcript;
 use crate::models::{
@@ -43,12 +48,13 @@ use crate::pwa::serve_pwa;
 use crate::sidecar::SidecarSupervisor;
 use crate::stt::transcribe_recording;
 use crate::tls::TlsMaterial;
+use crate::vault::{JournalVault, VaultError, VaultKey, VaultStatus};
 use crate::weekly_reviews::{
-    RegenerateError, delete_review as delete_weekly_review,
-    is_enabled as is_weekly_reviews_enabled, list_reviews as list_weekly_reviews,
-    load_review as load_weekly_review, mark_week_outdated,
-    regenerate_review as regenerate_weekly_review, set_enabled as set_weekly_reviews_enabled,
-    sync_completed_weeks, week_start_for,
+    RegenerateError, delete_review_with_key as delete_weekly_review,
+    is_enabled as is_weekly_reviews_enabled, list_reviews_with_key as list_weekly_reviews,
+    load_review_with_key as load_weekly_review, mark_week_outdated_with_key,
+    regenerate_review_with_key as regenerate_weekly_review,
+    set_enabled as set_weekly_reviews_enabled, sync_completed_weeks_with_key, week_start_for,
 };
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -62,6 +68,7 @@ pub struct AppState {
     pub clock: Clock,
     pub tls: Arc<RwLock<Option<Arc<TlsMaterial>>>>,
     pub auth: Arc<DeviceAuthStore>,
+    pub vault: Arc<JournalVault>,
 }
 
 #[derive(Serialize)]
@@ -118,13 +125,25 @@ pub fn build_app_with_supervisor_clock_and_tls(
     tls: Option<Arc<TlsMaterial>>,
 ) -> io::Result<(Router, Arc<SidecarSupervisor>)> {
     initialize_journal_directories(&settings.journals_dir)?;
+    let vault = Arc::new(JournalVault::load(
+        &settings.journals_dir,
+        settings.idle_lock_secs,
+    )?);
+
     let mut index = EntryIndex::new();
-    let count = index.rebuild(&settings.journals_dir);
-    info!(
-        "Indexed {} journal entries from {}.",
-        count,
-        settings.journals_dir.display()
-    );
+    if vault.is_enabled() {
+        info!(
+            "Encryption enabled for {}; starting locked with an empty in-memory index.",
+            settings.journals_dir.display()
+        );
+    } else {
+        let count = index.rebuild(&settings.journals_dir);
+        info!(
+            "Indexed {} journal entries from {}.",
+            count,
+            settings.journals_dir.display()
+        );
+    }
 
     let max_body = settings.max_json_body_bytes;
     let max_upload_body = settings.max_recording_upload_bytes.saturating_add(64 * 1024);
@@ -145,7 +164,38 @@ pub fn build_app_with_supervisor_clock_and_tls(
         clock,
         tls: Arc::new(RwLock::new(tls)),
         auth,
+        vault,
     });
+
+    // Background idle & sleep/wake monitor: proactively zeroes the RAM key and wipes
+    // EntryIndex on inactivity or system sleep/wake wall-clock jumps (ADR-0005).
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let weak_state = Arc::downgrade(&state);
+        handle.spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+            let mut last_wall = Utc::now();
+            loop {
+                interval.tick().await;
+                let Some(state) = weak_state.upgrade() else {
+                    break;
+                };
+                let current_wall = Utc::now();
+                let wall_jump_secs = (current_wall - last_wall).num_seconds();
+                last_wall = current_wall;
+
+                if wall_jump_secs > 30 && state.vault.lock() {
+                    clear_index(&state);
+                    info!("System sleep/wake detected; locked journal and cleared in-memory index.");
+                    continue;
+                }
+
+                if state.vault.check_idle_lock((state.clock)()) {
+                    clear_index(&state);
+                    info!("Journal auto-locked due to inactivity; cleared in-memory index.");
+                }
+            }
+        });
+    }
 
     let protected_api = Router::new()
         .route("/prompts", get(list_prompts))
@@ -178,8 +228,30 @@ pub fn build_app_with_supervisor_clock_and_tls(
         .route("/entries/{entry_id}/reprocess", post(reprocess_entry))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
+            require_unlocked_middleware,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
             require_auth_middleware,
         ));
+
+    let vault_routes = Router::new()
+        .route("/vault/status", get(get_vault_status))
+        .route("/vault/unlock", post(unlock_vault))
+        .route("/vault/lock", post(lock_vault))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            require_auth_middleware,
+        ));
+
+    let export_routes = Router::new()
+        .route("/export", get(export_journal))
+        .route("/entries/{entry_id}/export", get(export_single_entry))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            require_unlocked_middleware,
+        ))
+        .route_layer(middleware::from_fn(require_localhost_middleware));
 
     let admin_routes = Router::new()
         .route("/admin", get(serve_admin_ui))
@@ -195,6 +267,16 @@ pub fn build_app_with_supervisor_clock_and_tls(
             "/admin/api/devices/{device_id}/revoke",
             post(admin_revoke_device),
         )
+        .route(
+            "/admin/api/encryption/enable",
+            post(admin_enable_encryption),
+        )
+        .route("/admin/api/encryption/unlock", post(unlock_vault))
+        .route("/admin/api/encryption/lock", post(lock_vault))
+        .route(
+            "/admin/api/encryption/settings",
+            put(admin_update_encryption_settings),
+        )
         .route_layer(middleware::from_fn(require_localhost_middleware));
 
     let router = Router::new()
@@ -203,7 +285,9 @@ pub fn build_app_with_supervisor_clock_and_tls(
         .route("/setup/ca.crt", get(download_ca_cert))
         .route("/auth/pair", post(pair_device))
         .route("/auth/session", get(get_auth_session))
+        .merge(vault_routes)
         .merge(protected_api)
+        .merge(export_routes)
         .merge(admin_routes)
         .fallback(serve_pwa)
         .layer(middleware::from_fn(cors_middleware))
@@ -261,10 +345,54 @@ fn validate_monday_week_start(week_start: NaiveDate) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn mark_entry_week_outdated(state: &AppState, entry: &Entry) {
+fn mark_entry_week_outdated(state: &AppState, entry: &Entry, key: Option<&VaultKey>) {
     let day = journal_day_for(entry.created_at, state.settings.day_boundary_hour);
     let week_start = week_start_for(day);
-    mark_week_outdated(&state.settings.journals_dir, week_start, (state.clock)());
+    mark_week_outdated_with_key(&state.settings.journals_dir, week_start, (state.clock)(), key);
+}
+
+fn clear_index(state: &AppState) {
+    state
+        .index
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+fn resolve_vault_key(state: &AppState) -> Result<Option<VaultKey>, ApiError> {
+    match state.vault.active_key((state.clock)()) {
+        Ok(key) => Ok(key),
+        Err(VaultError::AutoLocked) => {
+            clear_index(state);
+            Err(ApiError::locked(
+                "Journal auto-locked due to inactivity. Unlock with your passphrase to continue.",
+            ))
+        }
+        Err(VaultError::Locked) => {
+            let mut idx = state.index.write().unwrap_or_else(|e| e.into_inner());
+            if !idx.is_empty() {
+                idx.clear();
+            }
+            Err(ApiError::locked(
+                "Journal is locked. Unlock with your passphrase to continue.",
+            ))
+        }
+        Err(err) => {
+            error!("Unexpected vault error: {err}");
+            Err(ApiError::internal("Could not access journal vault."))
+        }
+    }
+}
+
+async fn require_unlocked_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match resolve_vault_key(&state) {
+        Ok(_) => next.run(req).await,
+        Err(err) => err.into_response(),
+    }
 }
 
 fn resolve_tls_material(state: &AppState) -> Result<Arc<TlsMaterial>, ApiError> {
@@ -518,7 +646,8 @@ async fn reprocess_entry(
     entry_id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<Draft>, ApiError> {
     let Path(entry_id) = entry_id.map_err(map_uuid_path_rejection)?;
-    let entry = load_entry(entry_id, &state.settings.journals_dir)
+    let key = resolve_vault_key(&state)?;
+    let entry = load_entry_with_key(entry_id, &state.settings.journals_dir, key.as_ref())
         .ok_or_else(|| ApiError::not_found("Entry not found."))?;
 
     let mut existing_tags = state
@@ -656,42 +785,46 @@ async fn update_weekly_reviews_settings(
 
 async fn get_weekly_reviews(
     State(state): State<Arc<AppState>>,
-) -> Json<WeeklyReviewListResponse> {
+) -> Result<Json<WeeklyReviewListResponse>, ApiError> {
+    let key = resolve_vault_key(&state)?;
     let enabled = is_weekly_reviews_enabled(
         &state.settings.journals_dir,
         state.settings.weekly_reviews_enabled,
     );
     if !enabled {
-        return Json(WeeklyReviewListResponse {
+        return Ok(Json(WeeklyReviewListResponse {
             enabled: false,
             reviews: Vec::new(),
-        });
+        }));
     }
-    let entries = load_all_entries(&state.settings.journals_dir);
+    let entries = load_all_entries_with_key(&state.settings.journals_dir, key.as_ref());
     let reviews = list_weekly_reviews(
         &state.settings.journals_dir,
         &entries,
         state.settings.day_boundary_hour,
         (state.clock)(),
+        key.as_ref(),
     );
-    Json(WeeklyReviewListResponse {
+    Ok(Json(WeeklyReviewListResponse {
         enabled: true,
         reviews,
-    })
+    }))
 }
 
 async fn sync_weekly_reviews(
     State(state): State<Arc<AppState>>,
-) -> Json<WeeklyReviewSyncResponse> {
-    let entries = load_all_entries(&state.settings.journals_dir);
-    let result = sync_completed_weeks(
+) -> Result<Json<WeeklyReviewSyncResponse>, ApiError> {
+    let key = resolve_vault_key(&state)?;
+    let entries = load_all_entries_with_key(&state.settings.journals_dir, key.as_ref());
+    let result = sync_completed_weeks_with_key(
         &state.http_client,
         &state.settings,
         &entries,
         (state.clock)(),
+        key.as_ref(),
     )
     .await;
-    Json(result)
+    Ok(Json(result))
 }
 
 async fn regenerate_weekly_review_handler(
@@ -701,6 +834,7 @@ async fn regenerate_weekly_review_handler(
 ) -> Result<Json<WeeklyReview>, ApiError> {
     let Path(week_start) = week_start.map_err(map_week_start_path_rejection)?;
     let Json(body) = payload.map_err(map_json_rejection)?;
+    let key = resolve_vault_key(&state)?;
 
     let enabled = is_weekly_reviews_enabled(
         &state.settings.journals_dir,
@@ -715,17 +849,18 @@ async fn regenerate_weekly_review_handler(
             "Explicit confirmation is required before regenerating a Weekly Review.",
         ));
     }
-    if load_weekly_review(&state.settings.journals_dir, week_start).is_none() {
+    if load_weekly_review(&state.settings.journals_dir, week_start, key.as_ref()).is_none() {
         return Err(ApiError::not_found("Weekly Review not found."));
     }
 
-    let entries = load_all_entries(&state.settings.journals_dir);
+    let entries = load_all_entries_with_key(&state.settings.journals_dir, key.as_ref());
     match regenerate_weekly_review(
         &state.http_client,
         &state.settings,
         week_start,
         &entries,
         (state.clock)(),
+        key.as_ref(),
     )
     .await
     {
@@ -759,11 +894,13 @@ async fn remove_weekly_review(
 ) -> Result<Json<DeleteWeeklyReviewResponse>, ApiError> {
     let Path(week_start) = week_start.map_err(map_week_start_path_rejection)?;
     validate_monday_week_start(week_start)?;
+    let key = resolve_vault_key(&state)?;
 
-    let trashed = delete_weekly_review(&state.settings.journals_dir, week_start).map_err(|err| {
-        error!("Could not delete Weekly Review {week_start}: {err}");
-        ApiError::internal("The Weekly Review could not be deleted.")
-    })?;
+    let trashed = delete_weekly_review(&state.settings.journals_dir, week_start, key.as_ref())
+        .map_err(|err| {
+            error!("Could not delete Weekly Review {week_start}: {err}");
+            ApiError::internal("The Weekly Review could not be deleted.")
+        })?;
 
     if trashed.is_none() {
         return Err(ApiError::not_found("Weekly Review not found."));
@@ -780,11 +917,12 @@ async fn create_entry(
     payload: Result<Json<EntryCreate>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Entry>), ApiError> {
     let Json(body) = payload.map_err(map_json_rejection)?;
+    let key = resolve_vault_key(&state)?;
     let entry = body
         .into_entry((state.clock)())
         .map_err(ApiError::validation)?;
 
-    save_entry(&entry, &state.settings.journals_dir).map_err(|err| {
+    save_entry_with_key(&entry, &state.settings.journals_dir, key.as_ref()).map_err(|err| {
         error!("Could not save Entry {}: {}", entry.id, err);
         ApiError::internal("The Entry could not be saved to the journal.")
     })?;
@@ -794,7 +932,7 @@ async fn create_entry(
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .upsert(&entry);
-    mark_entry_week_outdated(&state, &entry);
+    mark_entry_week_outdated(&state, &entry, key.as_ref());
 
     Ok((StatusCode::CREATED, Json(entry)))
 }
@@ -804,7 +942,8 @@ async fn get_entry(
     entry_id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<EntryDetail>, ApiError> {
     let Path(entry_id) = entry_id.map_err(map_uuid_path_rejection)?;
-    let entry = load_entry(entry_id, &state.settings.journals_dir)
+    let key = resolve_vault_key(&state)?;
+    let entry = load_entry_with_key(entry_id, &state.settings.journals_dir, key.as_ref())
         .ok_or_else(|| ApiError::not_found("Entry not found."))?;
     let journal_day = journal_day_for(entry.created_at, state.settings.day_boundary_hour);
     Ok(Json(EntryDetail::from_entry(entry, journal_day)))
@@ -818,8 +957,9 @@ async fn edit_entry(
     let Path(entry_id) = entry_id.map_err(map_uuid_path_rejection)?;
     let Json(body) = payload.map_err(map_json_rejection)?;
     let validated = body.validate().map_err(ApiError::validation)?;
+    let key = resolve_vault_key(&state)?;
 
-    let updated = update_entry(entry_id, validated, &state.settings.journals_dir)
+    let updated = update_entry_with_key(entry_id, validated, &state.settings.journals_dir, key.as_ref())
         .map_err(|err| {
             error!("Could not update Entry {}: {}", entry_id, err);
             ApiError::internal("The Entry could not be updated in the journal.")
@@ -831,7 +971,7 @@ async fn edit_entry(
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .upsert(&updated);
-    mark_entry_week_outdated(&state, &updated);
+    mark_entry_week_outdated(&state, &updated, key.as_ref());
 
     let journal_day = journal_day_for(updated.created_at, state.settings.day_boundary_hour);
     Ok(Json(EntryDetail::from_entry(updated, journal_day)))
@@ -848,8 +988,9 @@ async fn remove_entry(
     entry_id: Result<Path<Uuid>, PathRejection>,
 ) -> Result<Json<DeleteEntryResponse>, ApiError> {
     let Path(entry_id) = entry_id.map_err(map_uuid_path_rejection)?;
-    let existing = load_entry(entry_id, &state.settings.journals_dir);
-    let trashed = delete_entry(entry_id, &state.settings.journals_dir)
+    let key = resolve_vault_key(&state)?;
+    let existing = load_entry_with_key(entry_id, &state.settings.journals_dir, key.as_ref());
+    let trashed = delete_entry_with_key(entry_id, &state.settings.journals_dir, key.as_ref())
         .map_err(|err| {
             error!("Could not delete Entry {}: {}", entry_id, err);
             ApiError::internal("The Entry could not be moved to the journal trash.")
@@ -865,7 +1006,7 @@ async fn remove_entry(
         .unwrap_or_else(|e| e.into_inner())
         .remove(entry_id);
     if let Some(entry) = existing {
-        mark_entry_week_outdated(&state, &entry);
+        mark_entry_week_outdated(&state, &entry, key.as_ref());
     }
 
     Ok(Json(DeleteEntryResponse {
@@ -1088,16 +1229,29 @@ struct AdminStatusResponse {
     tls_enabled: bool,
     pairing_token_ttl_secs: u64,
     health: HealthResponse,
+    vault: VaultStatus,
+    indexed_entries: usize,
 }
 
 async fn admin_status(State(state): State<Arc<AppState>>) -> Json<AdminStatusResponse> {
     let Json(health_resp) = health(State(Arc::clone(&state))).await;
+    let (vault, auto_locked) = state.vault.status((state.clock)());
+    if auto_locked {
+        clear_index(&state);
+    }
+    let indexed_entries = state
+        .index
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
     Json(AdminStatusResponse {
         mdns_hostname: state.settings.mdns_hostname.clone(),
         port: state.settings.port,
         tls_enabled: state.settings.tls_enabled,
         pairing_token_ttl_secs: state.settings.pairing_token_ttl_secs,
         health: health_resp,
+        vault,
+        indexed_entries,
     })
 }
 
@@ -1231,4 +1385,284 @@ async fn admin_revoke_device(
         id: device_id.to_string(),
         revoked: true,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Vault (RAM-only unlock/lock) & Localhost Encryption Administration
+// ---------------------------------------------------------------------------
+
+async fn get_vault_status(State(state): State<Arc<AppState>>) -> Json<VaultStatus> {
+    let (status, auto_locked) = state.vault.status((state.clock)());
+    if auto_locked {
+        clear_index(&state);
+    }
+    Json(status)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnlockVaultRequest {
+    passphrase: String,
+}
+
+async fn unlock_vault(
+    State(state): State<Arc<AppState>>,
+    payload: Result<Json<UnlockVaultRequest>, JsonRejection>,
+) -> Result<Json<VaultStatus>, ApiError> {
+    let Json(body) = payload.map_err(map_json_rejection)?;
+    if body.passphrase.is_empty() {
+        return Err(ApiError::validation(vec![FieldError::new(
+            "passphrase",
+            "Passphrase is required.",
+        )]));
+    }
+
+    let now = (state.clock)();
+    let key = state.vault.unlock(&body.passphrase, now).map_err(|err| match err {
+        VaultError::InvalidPassphrase => {
+            ApiError::invalid_passphrase("Incorrect passphrase. Try again.")
+        }
+        VaultError::NotEnabled => ApiError::conflict(
+            "ENCRYPTION_NOT_ENABLED",
+            "Passphrase encryption is not enabled for this journal.",
+        ),
+        other => {
+            error!("Could not unlock journal vault: {other}");
+            ApiError::internal("Could not unlock journal.")
+        }
+    })?;
+
+    let count = state
+        .index
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .rebuild_with_key(&state.settings.journals_dir, Some(&key));
+    info!("Journal unlocked; indexed {count} encrypted entries in RAM.");
+
+    let (status, _) = state.vault.status(now);
+    Ok(Json(status))
+}
+
+async fn lock_vault(State(state): State<Arc<AppState>>) -> Json<VaultStatus> {
+    if state.vault.lock() {
+        clear_index(&state);
+        info!("Journal locked; cleared encryption key and in-memory search index.");
+    }
+    let (status, _) = state.vault.status((state.clock)());
+    Json(status)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnableEncryptionRequest {
+    passphrase: String,
+    #[serde(default)]
+    idle_lock_secs: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct EnableEncryptionResponse {
+    status: VaultStatus,
+    migrated_entries: usize,
+}
+
+async fn admin_enable_encryption(
+    State(state): State<Arc<AppState>>,
+    payload: Result<Json<EnableEncryptionRequest>, JsonRejection>,
+) -> Result<Json<EnableEncryptionResponse>, ApiError> {
+    let Json(body) = payload.map_err(map_json_rejection)?;
+    let now = (state.clock)();
+
+    let (key, migrated_entries) = state
+        .vault
+        .enable_and_migrate(&body.passphrase, body.idle_lock_secs, now)
+        .map_err(|err| match err {
+            VaultError::WeakPassphrase(msg) => {
+                ApiError::validation(vec![FieldError::new("passphrase", msg)])
+            }
+            VaultError::InvalidSetting(msg) => {
+                ApiError::validation(vec![FieldError::new("idle_lock_secs", msg)])
+            }
+            VaultError::AlreadyEnabled => ApiError::conflict(
+                "ENCRYPTION_ALREADY_ENABLED",
+                "Passphrase encryption is already enabled for this journal.",
+            ),
+            other => {
+                error!("Could not enable journal encryption: {other}");
+                ApiError::internal("Could not enable encryption and migrate entries.")
+            }
+        })?;
+
+    let indexed = state
+        .index
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .rebuild_with_key(&state.settings.journals_dir, Some(&key));
+    info!(
+        "Enabled passphrase encryption; migrated {migrated_entries} entries and indexed {indexed} in RAM."
+    );
+
+    let (status, _) = state.vault.status(now);
+    Ok(Json(EnableEncryptionResponse {
+        status,
+        migrated_entries,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateEncryptionSettingsRequest {
+    idle_lock_secs: u64,
+}
+
+async fn admin_update_encryption_settings(
+    State(state): State<Arc<AppState>>,
+    payload: Result<Json<UpdateEncryptionSettingsRequest>, JsonRejection>,
+) -> Result<Json<VaultStatus>, ApiError> {
+    let Json(body) = payload.map_err(map_json_rejection)?;
+    let now = (state.clock)();
+    let status = state
+        .vault
+        .set_idle_lock_secs(body.idle_lock_secs, now)
+        .map_err(|err| match err {
+            VaultError::InvalidSetting(msg) => {
+                ApiError::validation(vec![FieldError::new("idle_lock_secs", msg)])
+            }
+            VaultError::NotEnabled => ApiError::conflict(
+                "ENCRYPTION_NOT_ENABLED",
+                "Enable passphrase encryption before configuring idle auto-lock.",
+            ),
+            other => {
+                error!("Could not update encryption settings: {other}");
+                ApiError::internal("Could not save encryption settings.")
+            }
+        })?;
+    Ok(Json(status))
+}
+
+// ---------------------------------------------------------------------------
+// Plaintext Export (localhost-only, requires unlocked vault when encrypted)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct ExportQuery {
+    format: Option<String>,
+}
+
+async fn export_journal(
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<ExportQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Query(params) = query.map_err(|_| {
+        ApiError::validation(vec![FieldError::new(
+            "format",
+            "Invalid query parameters.",
+        )])
+    })?;
+    let format_raw = params.format.as_deref().unwrap_or("json");
+    let format = ExportFormat::parse(format_raw).ok_or_else(|| {
+        ApiError::validation(vec![FieldError::new(
+            "format",
+            "Must be one of json, markdown, zip.",
+        )])
+    })?;
+
+    let key = resolve_vault_key(&state)?;
+    let entries = load_all_entries_with_key(&state.settings.journals_dir, key.as_ref());
+    let now = (state.clock)();
+
+    let (content_type, filename, bytes) = match format {
+        ExportFormat::Json => (
+            "application/json; charset=utf-8",
+            "nightly-journal-export.json",
+            render_json_export(&entries, state.settings.day_boundary_hour, now),
+        ),
+        ExportFormat::Markdown => (
+            "text/markdown; charset=utf-8",
+            "nightly-journal-export.md",
+            render_markdown_export(&entries, state.settings.day_boundary_hour),
+        ),
+        ExportFormat::Zip => (
+            "application/zip",
+            "nightly-journal-export.zip",
+            render_markdown_zip_export(&entries, state.settings.day_boundary_hour).map_err(
+                |err| {
+                    error!("Could not build ZIP export: {err}");
+                    ApiError::internal("Could not generate ZIP export.")
+                },
+            )?,
+        ),
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|_| ApiError::internal("Could not build export response."))
+}
+
+async fn export_single_entry(
+    State(state): State<Arc<AppState>>,
+    entry_id: Result<Path<Uuid>, PathRejection>,
+    query: Result<Query<ExportQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Path(entry_id) = entry_id.map_err(map_uuid_path_rejection)?;
+    let Query(params) = query.map_err(|_| {
+        ApiError::validation(vec![FieldError::new(
+            "format",
+            "Invalid query parameters.",
+        )])
+    })?;
+    let format_raw = params.format.as_deref().unwrap_or("markdown");
+    let format = SingleEntryExportFormat::parse(format_raw).ok_or_else(|| {
+        ApiError::validation(vec![FieldError::new(
+            "format",
+            "Must be one of markdown, text, pdf, json.",
+        )])
+    })?;
+
+    let key = resolve_vault_key(&state)?;
+    let entry = load_entry_with_key(entry_id, &state.settings.journals_dir, key.as_ref())
+        .ok_or_else(|| ApiError::not_found("Entry not found."))?;
+    let boundary = state.settings.day_boundary_hour;
+
+    let (content_type, ext, bytes) = match format {
+        SingleEntryExportFormat::Markdown => (
+            "text/markdown; charset=utf-8",
+            "md",
+            render_entry_markdown(&entry, boundary).into_bytes(),
+        ),
+        SingleEntryExportFormat::Text => (
+            "text/plain; charset=utf-8",
+            "txt",
+            render_entry_text(&entry, boundary).into_bytes(),
+        ),
+        SingleEntryExportFormat::Pdf => (
+            "application/pdf",
+            "pdf",
+            render_entry_pdf(&entry, boundary),
+        ),
+        SingleEntryExportFormat::Json => (
+            "application/json; charset=utf-8",
+            "json",
+            render_entry_json(&entry, boundary),
+        ),
+    };
+
+    let filename = entry_export_filename(&entry, boundary, ext);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|_| ApiError::internal("Could not build Entry export response."))
 }

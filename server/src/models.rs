@@ -36,6 +36,19 @@ pub enum Mood {
 }
 
 impl Mood {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Grateful => "grateful",
+            Self::Excited => "excited",
+            Self::Hopeful => "hopeful",
+            Self::Reflective => "reflective",
+            Self::Neutral => "neutral",
+            Self::Anxious => "anxious",
+            Self::Frustrated => "frustrated",
+            Self::Sad => "sad",
+        }
+    }
+
     pub fn valence(self) -> i8 {
         match self {
             Mood::Grateful | Mood::Excited | Mood::Hopeful => 1,

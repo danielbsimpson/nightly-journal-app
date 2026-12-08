@@ -148,7 +148,7 @@
         font-size: 13px;
         color: var(--muted);
       }
-      input[type="text"], input[type="url"] {
+      input[type="text"], input[type="url"], input[type="password"], input[type="number"] {
         background: var(--surface-alt);
         border: 1px solid var(--border);
         border-radius: 8px;
@@ -245,12 +245,44 @@
         border: 1px solid rgba(255, 107, 107, 0.4);
         color: #ffb3b3;
       }
+      .notice {
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        font-size: 13px;
+        background: rgba(61, 220, 151, 0.12);
+        border: 1px solid rgba(61, 220, 151, 0.4);
+        color: #9bf2ca;
+      }
+      .warning-box {
+        margin: 0 0 14px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        font-size: 13px;
+        background: rgba(245, 185, 66, 0.12);
+        border: 1px solid rgba(245, 185, 66, 0.4);
+        color: #fad78c;
+      }
+      .export-actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .export-entry-links {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .btn-sm {
+        padding: 6px 10px;
+        font-size: 12px;
+      }
       .device-list {
         display: grid;
         gap: 10px;
         margin-top: 12px;
       }
-      .device-row {
+      .device-row, .export-entry-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -379,6 +411,119 @@
           <p class="alert" id="devices-error" role="alert" hidden></p>
           <div class="device-list" id="devices-list"></div>
         </section>
+
+        <section class="card" aria-label="Journal encryption">
+          <h2>Journal Encryption &amp; Lock</h2>
+          <p class="muted" id="vault-status-summary">Checking encryption status…</p>
+          <p class="alert" id="vault-error" role="alert" hidden></p>
+          <p class="notice" id="vault-info" role="status" aria-live="polite" hidden></p>
+
+          <div id="vault-enable-panel" hidden>
+            <p class="warning-box">
+              <strong>Non-recoverable passphrase (ADR-0005):</strong> There is no recovery key or password reset. If you forget your passphrase, encrypted Entries cannot be recovered. Enabling encryption atomically migrates all existing Entries to slug-free <code>YYYY-MM-DD_&lt;id&gt;.enc</code> files.
+            </p>
+            <form id="enable-encryption-form" class="row">
+              <div class="field">
+                <label for="enable-passphrase-input">New passphrase (8+ characters)</label>
+                <input
+                  id="enable-passphrase-input"
+                  type="password"
+                  minlength="8"
+                  autocomplete="new-password"
+                  required
+                >
+              </div>
+              <div class="field">
+                <label for="enable-passphrase-confirm-input">Confirm passphrase</label>
+                <input
+                  id="enable-passphrase-confirm-input"
+                  type="password"
+                  minlength="8"
+                  autocomplete="new-password"
+                  required
+                >
+              </div>
+              <div class="field" style="flex: 0 1 160px;">
+                <label for="enable-idle-lock-input">Idle auto-lock (sec)</label>
+                <input
+                  id="enable-idle-lock-input"
+                  type="number"
+                  min="1"
+                  value="900"
+                  required
+                >
+              </div>
+              <button type="submit" class="btn-primary" id="enable-encryption-btn">
+                Enable Encryption &amp; Migrate
+              </button>
+            </form>
+          </div>
+
+          <div id="vault-unlock-panel" hidden>
+            <form id="admin-unlock-form" class="row">
+              <div class="field">
+                <label for="admin-unlock-passphrase-input">Journal passphrase</label>
+                <input
+                  id="admin-unlock-passphrase-input"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="Enter passphrase to unlock in RAM"
+                  required
+                >
+              </div>
+              <button type="submit" class="btn-primary" id="admin-unlock-btn">
+                Unlock Journal
+              </button>
+            </form>
+          </div>
+
+          <div id="vault-unlocked-panel" hidden>
+            <div class="row" style="margin-bottom: 14px;">
+              <button type="button" class="btn-danger" id="admin-lock-btn">
+                Lock Journal Now
+              </button>
+            </div>
+            <form id="idle-lock-form" class="row">
+              <div class="field" style="flex: 0 1 220px;">
+                <label for="idle-lock-secs-input">Idle auto-lock timeout (seconds)</label>
+                <input
+                  id="idle-lock-secs-input"
+                  type="number"
+                  min="1"
+                  required
+                >
+              </div>
+              <button type="submit" class="btn-secondary" id="save-idle-lock-btn">
+                Save idle timeout
+              </button>
+            </form>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Plaintext export">
+          <h2>Plaintext Export</h2>
+          <p class="muted" id="export-locked-note" hidden>
+            Journal is locked. Unlock your journal above to export Entries in plaintext.
+          </p>
+          <div id="export-controls" hidden>
+            <p class="muted">
+              Download your full journal in portable plaintext formats, or export an individual Entry below.
+            </p>
+            <div class="export-actions" style="margin-bottom: 16px;">
+              <a class="btn-secondary btn-link" id="export-json-link" href="/export?format=json">
+                Export All (JSON)
+              </a>
+              <a class="btn-secondary btn-link" id="export-markdown-link" href="/export?format=markdown">
+                Export All (Markdown)
+              </a>
+              <a class="btn-secondary btn-link" id="export-zip-link" href="/export?format=zip">
+                Export All (ZIP)
+              </a>
+            </div>
+            <p class="muted" id="export-entries-summary">Loading Entries…</p>
+            <div class="device-list" id="export-entries-list"></div>
+          </div>
+        </section>
       </div>
     </div>
 
@@ -403,10 +548,33 @@
         devicesSummary: document.getElementById("devices-summary"),
         devicesError: document.getElementById("devices-error"),
         devicesList: document.getElementById("devices-list"),
+        vaultStatusSummary: document.getElementById("vault-status-summary"),
+        vaultError: document.getElementById("vault-error"),
+        vaultInfo: document.getElementById("vault-info"),
+        vaultEnablePanel: document.getElementById("vault-enable-panel"),
+        enableEncryptionForm: document.getElementById("enable-encryption-form"),
+        enablePassphraseInput: document.getElementById("enable-passphrase-input"),
+        enablePassphraseConfirmInput: document.getElementById("enable-passphrase-confirm-input"),
+        enableIdleLockInput: document.getElementById("enable-idle-lock-input"),
+        enableEncryptionBtn: document.getElementById("enable-encryption-btn"),
+        vaultUnlockPanel: document.getElementById("vault-unlock-panel"),
+        adminUnlockForm: document.getElementById("admin-unlock-form"),
+        adminUnlockPassphraseInput: document.getElementById("admin-unlock-passphrase-input"),
+        adminUnlockBtn: document.getElementById("admin-unlock-btn"),
+        vaultUnlockedPanel: document.getElementById("vault-unlocked-panel"),
+        adminLockBtn: document.getElementById("admin-lock-btn"),
+        idleLockForm: document.getElementById("idle-lock-form"),
+        idleLockSecsInput: document.getElementById("idle-lock-secs-input"),
+        saveIdleLockBtn: document.getElementById("save-idle-lock-btn"),
+        exportLockedNote: document.getElementById("export-locked-note"),
+        exportControls: document.getElementById("export-controls"),
+        exportEntriesSummary: document.getElementById("export-entries-summary"),
+        exportEntriesList: document.getElementById("export-entries-list"),
       };
 
       let activeQr = null;
       let countdownTimer = null;
+      let lastVaultStateKey = "";
 
       function formatTimestamp(iso) {
         if (!iso) return "—";
@@ -445,9 +613,99 @@
           const ready = data.health.status === "ready";
           els.overallDot.className = `dot ${ready ? "ok" : "warn"}`;
           els.overallLabel.textContent = ready ? "All sidecars ready" : "Degraded (sidecars offline)";
+          if (data.vault) {
+            renderVaultState(data.vault);
+          }
         } catch (err) {
           els.overallDot.className = "dot err";
           els.overallLabel.textContent = "Server error";
+        }
+      }
+
+      function renderVaultState(vault) {
+        const stateKey = `${vault.enabled}:${vault.locked}:${vault.idle_lock_secs}`;
+        const changed = stateKey !== lastVaultStateKey;
+        lastVaultStateKey = stateKey;
+
+        if (!vault.enabled) {
+          els.vaultStatusSummary.textContent =
+            "Plaintext mode — existing Entries remain readable as JSON files until you opt in.";
+          els.vaultEnablePanel.hidden = false;
+          els.vaultUnlockPanel.hidden = true;
+          els.vaultUnlockedPanel.hidden = true;
+          els.exportLockedNote.hidden = true;
+          els.exportControls.hidden = false;
+          if (changed) {
+            els.enableIdleLockInput.value = String(vault.idle_lock_secs || 900);
+            loadExportEntries();
+          }
+        } else if (vault.locked) {
+          els.vaultStatusSummary.textContent =
+            `Encrypted (${vault.kdf || "argon2id"} + ${vault.cipher || "xchacha20poly1305"}) · Locked — key material and search index are cleared from RAM.`;
+          els.vaultEnablePanel.hidden = true;
+          els.vaultUnlockPanel.hidden = false;
+          els.vaultUnlockedPanel.hidden = true;
+          els.exportLockedNote.hidden = false;
+          els.exportControls.hidden = true;
+          els.exportEntriesList.textContent = "";
+        } else {
+          els.vaultStatusSummary.textContent =
+            `Encrypted (${vault.kdf || "argon2id"} + ${vault.cipher || "xchacha20poly1305"}) · Unlocked in RAM (auto-locks after ${vault.idle_lock_secs}s idle).`;
+          els.vaultEnablePanel.hidden = true;
+          els.vaultUnlockPanel.hidden = true;
+          els.vaultUnlockedPanel.hidden = false;
+          els.exportLockedNote.hidden = true;
+          els.exportControls.hidden = false;
+          if (changed) {
+            els.idleLockSecsInput.value = String(vault.idle_lock_secs);
+            loadExportEntries();
+          }
+        }
+      }
+
+      async function loadExportEntries() {
+        try {
+          const entries = await fetchJson("/entries");
+          els.exportEntriesList.textContent = "";
+          if (!Array.isArray(entries) || entries.length === 0) {
+            els.exportEntriesSummary.textContent = "No saved Entries yet.";
+            return;
+          }
+          els.exportEntriesSummary.textContent = `${entries.length} saved ${entries.length === 1 ? "Entry" : "Entries"} available for single-Entry export:`;
+          for (const entry of entries) {
+            const row = document.createElement("div");
+            row.className = "export-entry-row";
+            row.dataset.exportEntryId = entry.id;
+
+            const info = document.createElement("div");
+            const label = document.createElement("div");
+            label.className = "device-label";
+            label.textContent = entry.title;
+            const meta = document.createElement("div");
+            meta.className = "device-meta";
+            meta.textContent = `${entry.journal_day} · ${entry.mood}`;
+            info.append(label, meta);
+
+            const links = document.createElement("div");
+            links.className = "export-entry-links";
+            for (const [fmt, text] of [
+              ["markdown", "Markdown"],
+              ["text", "Text"],
+              ["pdf", "PDF"],
+            ]) {
+              const a = document.createElement("a");
+              a.className = "btn-secondary btn-link btn-sm";
+              a.href = `/entries/${encodeURIComponent(entry.id)}/export?format=${fmt}`;
+              a.textContent = text;
+              links.appendChild(a);
+            }
+
+            row.append(info, links);
+            els.exportEntriesList.appendChild(row);
+          }
+        } catch {
+          els.exportEntriesSummary.textContent = "Unlock the journal to list Entries for export.";
+          els.exportEntriesList.textContent = "";
         }
       }
 
@@ -560,6 +818,118 @@
         await navigator.clipboard?.writeText(activeQr.token).catch(() => {});
         els.copyTokenBtn.textContent = "Copied code";
         setTimeout(() => { els.copyTokenBtn.textContent = "Copy code only"; }, 1800);
+      });
+
+      els.enableEncryptionForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        els.vaultError.hidden = true;
+        els.vaultInfo.hidden = true;
+        const passphrase = els.enablePassphraseInput.value;
+        const confirm = els.enablePassphraseConfirmInput.value;
+        const idleLockSecs = Number(els.enableIdleLockInput.value);
+
+        if (passphrase !== confirm) {
+          els.vaultError.textContent = "Passphrases do not match.";
+          els.vaultError.hidden = false;
+          return;
+        }
+        if (!Number.isInteger(idleLockSecs) || idleLockSecs < 1) {
+          els.vaultError.textContent = "Idle auto-lock timeout must be a positive integer.";
+          els.vaultError.hidden = false;
+          return;
+        }
+
+        els.enableEncryptionBtn.disabled = true;
+        try {
+          const data = await fetchJson("/admin/api/encryption/enable", {
+            method: "POST",
+            body: JSON.stringify({ passphrase, idle_lock_secs: idleLockSecs }),
+          });
+          els.enablePassphraseInput.value = "";
+          els.enablePassphraseConfirmInput.value = "";
+          els.vaultInfo.textContent = `Encryption enabled. Migrated ${data.migrated_entries} ${data.migrated_entries === 1 ? "Entry" : "Entries"} to slug-free .enc files.`;
+          els.vaultInfo.hidden = false;
+          lastVaultStateKey = "";
+          renderVaultState(data.status);
+        } catch (err) {
+          els.vaultError.textContent = err.message;
+          els.vaultError.hidden = false;
+        } finally {
+          els.enableEncryptionBtn.disabled = false;
+        }
+      });
+
+      els.adminUnlockForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        els.vaultError.hidden = true;
+        els.vaultInfo.hidden = true;
+        const passphrase = els.adminUnlockPassphraseInput.value;
+        els.adminUnlockBtn.disabled = true;
+        try {
+          const status = await fetchJson("/admin/api/encryption/unlock", {
+            method: "POST",
+            body: JSON.stringify({ passphrase }),
+          });
+          els.adminUnlockPassphraseInput.value = "";
+          els.vaultInfo.textContent = "Journal unlocked in RAM.";
+          els.vaultInfo.hidden = false;
+          lastVaultStateKey = "";
+          renderVaultState(status);
+        } catch (err) {
+          els.vaultError.textContent = err.message;
+          els.vaultError.hidden = false;
+        } finally {
+          els.adminUnlockPassphraseInput.value = "";
+          els.adminUnlockBtn.disabled = false;
+        }
+      });
+
+      els.adminLockBtn.addEventListener("click", async () => {
+        els.vaultError.hidden = true;
+        els.vaultInfo.hidden = true;
+        els.adminLockBtn.disabled = true;
+        try {
+          const status = await fetchJson("/admin/api/encryption/lock", {
+            method: "POST",
+          });
+          els.vaultInfo.textContent = "Journal locked. Key material and search index wiped from RAM.";
+          els.vaultInfo.hidden = false;
+          lastVaultStateKey = "";
+          renderVaultState(status);
+        } catch (err) {
+          els.vaultError.textContent = err.message;
+          els.vaultError.hidden = false;
+        } finally {
+          els.adminLockBtn.disabled = false;
+        }
+      });
+
+      els.idleLockForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        els.vaultError.hidden = true;
+        els.vaultInfo.hidden = true;
+        const idleLockSecs = Number(els.idleLockSecsInput.value);
+        if (!Number.isInteger(idleLockSecs) || idleLockSecs < 1) {
+          els.vaultError.textContent = "Idle auto-lock timeout must be a positive integer.";
+          els.vaultError.hidden = false;
+          return;
+        }
+        els.saveIdleLockBtn.disabled = true;
+        try {
+          const status = await fetchJson("/admin/api/encryption/settings", {
+            method: "PUT",
+            body: JSON.stringify({ idle_lock_secs: idleLockSecs }),
+          });
+          els.vaultInfo.textContent = `Idle auto-lock timeout updated to ${status.idle_lock_secs} seconds.`;
+          els.vaultInfo.hidden = false;
+          lastVaultStateKey = "";
+          renderVaultState(status);
+        } catch (err) {
+          els.vaultError.textContent = err.message;
+          els.vaultError.hidden = false;
+        } finally {
+          els.saveIdleLockBtn.disabled = false;
+        }
       });
 
       loadStatus();

@@ -13,6 +13,9 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::models::{Entry, ValidatedEntryUpdate};
+use crate::vault::{
+    ENCRYPTION_CONFIG_FILENAME, ENTRY_AAD, VaultKey, encrypted_entry_filename,
+};
 
 /// Create `journals_dir` and `journals_dir/.trash` if they do not exist.
 pub fn initialize_journal_directories(journals_dir: &Path) -> io::Result<()> {
@@ -54,62 +57,119 @@ pub fn slugify_title(title: &str) -> String {
     }
 }
 
-/// Persist a new Entry as `YYYY-MM-DD_<slug>_<short-id>.json`.
+/// Persist a new Entry as `YYYY-MM-DD_<slug>_<short-id>.json` (plaintext mode).
 pub fn save_entry(entry: &Entry, journals_dir: &Path) -> io::Result<()> {
+    save_entry_with_key(entry, journals_dir, None)
+}
+
+/// Persist a new Entry in either plaintext (`YYYY-MM-DD_<slug>_<short-id>.json`) or
+/// slug-free encrypted (`YYYY-MM-DD_<short-id>.enc`, ADR-0005) format.
+pub fn save_entry_with_key(
+    entry: &Entry,
+    journals_dir: &Path,
+    key: Option<&VaultKey>,
+) -> io::Result<()> {
     initialize_journal_directories(journals_dir)?;
-    let slug = slugify_title(&entry.title);
-    let short_id = &entry.id.to_string()[..8];
-    let filename = format!("{}_{}_{}.json", entry.created_at.format("%Y-%m-%d"), slug, short_id);
-    let path = journals_dir.join(filename);
 
     let mut json = serde_json::to_string_pretty(entry)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     json.push('\n');
 
+    let (filename, payload): (String, Vec<u8>) = match key {
+        Some(vault_key) => {
+            let encrypted = vault_key
+                .encrypt_bytes(json.as_bytes(), ENTRY_AAD)
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            (encrypted_entry_filename(entry), encrypted)
+        }
+        None => {
+            let slug = slugify_title(&entry.title);
+            let short_id = &entry.id.to_string()[..8];
+            let name = format!(
+                "{}_{}_{}.json",
+                entry.created_at.format("%Y-%m-%d"),
+                slug,
+                short_id
+            );
+            (name, json.into_bytes())
+        }
+    };
+
+    let path = journals_dir.join(filename);
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(json.as_bytes())?;
+    file.write_all(&payload)?;
     file.sync_all()?;
     Ok(())
 }
 
-fn read_entry_file(path: &Path) -> Option<Entry> {
+fn read_entry_file(path: &Path, key: Option<&VaultKey>) -> Option<Entry> {
     if !path.is_file() {
         return None;
     }
-    match fs::read_to_string(path) {
-        Ok(contents) => match serde_json::from_str::<Entry>(&contents) {
-            Ok(entry) => match entry.validate_and_normalize() {
-                Ok(valid) => Some(valid),
-                Err(errs) => {
-                    warn!(
-                        "Skipping invalid Entry file {}: {} validation error(s)",
-                        path.display(),
-                        errs.len()
-                    );
-                    None
+    let contents = match key {
+        Some(vault_key) => {
+            let raw_bytes = match fs::read(path) {
+                Ok(b) => b,
+                Err(err) => {
+                    warn!("Skipping unreadable encrypted Entry file {}: {}", path.display(), err);
+                    return None;
                 }
-            },
+            };
+            let decrypted = match vault_key.decrypt_bytes(&raw_bytes, ENTRY_AAD) {
+                Ok(plain) => plain,
+                Err(err) => {
+                    warn!("Skipping undecryptable Entry file {}: {}", path.display(), err);
+                    return None;
+                }
+            };
+            match String::from_utf8(decrypted) {
+                Ok(text) => text,
+                Err(err) => {
+                    warn!("Skipping non-UTF8 decrypted Entry file {}: {}", path.display(), err);
+                    return None;
+                }
+            }
+        }
+        None => match fs::read_to_string(path) {
+            Ok(c) => c,
             Err(err) => {
-                warn!("Skipping invalid Entry file {}: {}", path.display(), err);
+                warn!("Skipping unreadable Entry file {}: {}", path.display(), err);
+                return None;
+            }
+        },
+    };
+
+    match serde_json::from_str::<Entry>(&contents) {
+        Ok(entry) => match entry.validate_and_normalize() {
+            Ok(valid) => Some(valid),
+            Err(errs) => {
+                warn!(
+                    "Skipping invalid Entry file {}: {} validation error(s)",
+                    path.display(),
+                    errs.len()
+                );
                 None
             }
         },
         Err(err) => {
-            warn!("Skipping unreadable Entry file {}: {}", path.display(), err);
+            warn!("Skipping invalid Entry file {}: {}", path.display(), err);
             None
         }
     }
 }
 
-fn sorted_json_files(journals_dir: &Path) -> Vec<PathBuf> {
+fn sorted_entry_files(journals_dir: &Path, encrypted: bool) -> Vec<PathBuf> {
     let Ok(read_dir) = fs::read_dir(journals_dir) else {
         return Vec::new();
     };
+    let expected_ext = if encrypted { "enc" } else { "json" };
     let mut paths: Vec<PathBuf> = read_dir
         .filter_map(|res| res.ok())
         .map(|entry| entry.path())
         .filter(|path| {
-            path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json")
+            path.is_file()
+                && path.extension().and_then(|ext| ext.to_str()) == Some(expected_ext)
+                && path.file_name().and_then(|n| n.to_str()) != Some(ENCRYPTION_CONFIG_FILENAME)
         })
         .collect();
     paths.sort();
@@ -118,22 +178,32 @@ fn sorted_json_files(journals_dir: &Path) -> Vec<PathBuf> {
 
 /// Load every valid Entry JSON file from `journals_dir` (ignoring `.trash`).
 pub fn load_all_entries(journals_dir: &Path) -> Vec<Entry> {
+    load_all_entries_with_key(journals_dir, None)
+}
+
+/// Load every valid Entry from `journals_dir` using plaintext or encrypted storage.
+pub fn load_all_entries_with_key(journals_dir: &Path, key: Option<&VaultKey>) -> Vec<Entry> {
     if !journals_dir.is_dir() {
         return Vec::new();
     }
-    sorted_json_files(journals_dir)
+    sorted_entry_files(journals_dir, key.is_some())
         .iter()
-        .filter_map(|path| read_entry_file(path))
+        .filter_map(|path| read_entry_file(path, key))
         .collect()
 }
 
-fn locate_entry(entry_id: Uuid, journals_dir: &Path) -> Option<(PathBuf, Entry)> {
+fn locate_entry(
+    entry_id: Uuid,
+    journals_dir: &Path,
+    key: Option<&VaultKey>,
+) -> Option<(PathBuf, Entry)> {
     if !journals_dir.is_dir() {
         return None;
     }
 
-    let suffix = format!("_{}.json", &entry_id.to_string()[..8]);
-    let all_files = sorted_json_files(journals_dir);
+    let ext = if key.is_some() { "enc" } else { "json" };
+    let suffix = format!("_{}.{ext}", &entry_id.to_string()[..8]);
+    let all_files = sorted_entry_files(journals_dir, key.is_some());
     let mut checked = HashSet::new();
 
     for path in &all_files {
@@ -143,7 +213,7 @@ fn locate_entry(entry_id: Uuid, journals_dir: &Path) -> Option<(PathBuf, Entry)>
             .is_some_and(|name| name.ends_with(&suffix));
         if matches_suffix {
             checked.insert(path.clone());
-            if let Some(entry) = read_entry_file(path)
+            if let Some(entry) = read_entry_file(path, key)
                 && entry.id == entry_id
             {
                 return Some((path.clone(), entry));
@@ -155,7 +225,7 @@ fn locate_entry(entry_id: Uuid, journals_dir: &Path) -> Option<(PathBuf, Entry)>
         if checked.contains(path) {
             continue;
         }
-        if let Some(entry) = read_entry_file(path)
+        if let Some(entry) = read_entry_file(path, key)
             && entry.id == entry_id
         {
             return Some((path.clone(), entry));
@@ -167,10 +237,19 @@ fn locate_entry(entry_id: Uuid, journals_dir: &Path) -> Option<(PathBuf, Entry)>
 
 /// Resolve an Entry by UUID (using the 8-char filename suffix fast-path per ADR-0001).
 pub fn load_entry(entry_id: Uuid, journals_dir: &Path) -> Option<Entry> {
-    locate_entry(entry_id, journals_dir).map(|(_, entry)| entry)
+    load_entry_with_key(entry_id, journals_dir, None)
 }
 
-fn write_entry_atomically(path: &Path, entry: &Entry) -> io::Result<()> {
+/// Resolve an Entry by UUID in either plaintext or encrypted mode.
+pub fn load_entry_with_key(
+    entry_id: Uuid,
+    journals_dir: &Path,
+    key: Option<&VaultKey>,
+) -> Option<Entry> {
+    locate_entry(entry_id, journals_dir, key).map(|(_, entry)| entry)
+}
+
+fn write_entry_atomically(path: &Path, entry: &Entry, key: Option<&VaultKey>) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Entry path has no parent"))?;
@@ -185,12 +264,19 @@ fn write_entry_atomically(path: &Path, entry: &Entry) -> io::Result<()> {
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     json.push('\n');
 
+    let payload = match key {
+        Some(vault_key) => vault_key
+            .encrypt_bytes(json.as_bytes(), ENTRY_AAD)
+            .map_err(|err| io::Error::other(err.to_string()))?,
+        None => json.into_bytes(),
+    };
+
     let write_result = (|| -> io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp_path)?;
-        file.write_all(json.as_bytes())?;
+        file.write_all(&payload)?;
         file.sync_all()?;
         Ok(())
     })();
@@ -213,7 +299,17 @@ pub fn update_entry(
     updates: ValidatedEntryUpdate,
     journals_dir: &Path,
 ) -> io::Result<Option<Entry>> {
-    let Some((path, mut entry)) = locate_entry(entry_id, journals_dir) else {
+    update_entry_with_key(entry_id, updates, journals_dir, None)
+}
+
+/// Apply editable field updates in place in plaintext or encrypted mode.
+pub fn update_entry_with_key(
+    entry_id: Uuid,
+    updates: ValidatedEntryUpdate,
+    journals_dir: &Path,
+    key: Option<&VaultKey>,
+) -> io::Result<Option<Entry>> {
+    let Some((path, mut entry)) = locate_entry(entry_id, journals_dir, key) else {
         return Ok(None);
     };
 
@@ -236,7 +332,7 @@ pub fn update_entry(
         entry.edited_at = Some(Utc::now());
     }
 
-    write_entry_atomically(&path, &entry)?;
+    write_entry_atomically(&path, &entry, key)?;
     Ok(Some(entry))
 }
 
@@ -259,9 +355,18 @@ fn unique_trash_destination(trash_dir: &Path, filename: &str) -> PathBuf {
     }
 }
 
-/// Move an Entry's JSON file into `journals_dir/.trash` without unlinking it.
+/// Move an Entry's file into `journals_dir/.trash` without unlinking it.
 pub fn delete_entry(entry_id: Uuid, journals_dir: &Path) -> io::Result<Option<PathBuf>> {
-    let Some((source_path, _)) = locate_entry(entry_id, journals_dir) else {
+    delete_entry_with_key(entry_id, journals_dir, None)
+}
+
+/// Move an Entry's plaintext or encrypted file into `journals_dir/.trash`.
+pub fn delete_entry_with_key(
+    entry_id: Uuid,
+    journals_dir: &Path,
+    key: Option<&VaultKey>,
+) -> io::Result<Option<PathBuf>> {
+    let Some((source_path, _)) = locate_entry(entry_id, journals_dir, key) else {
         return Ok(None);
     };
 

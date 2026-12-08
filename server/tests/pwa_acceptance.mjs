@@ -1422,3 +1422,173 @@ test("localhost admin UI generates QR pairing code, PWA handles ?pair= onboardin
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("opt-in passphrase encryption, slug-free .enc migration, mobile PWA unlock/lock, and plaintext export", async (t) => {
+  const browserPath = findBrowser();
+  if (!browserPath) {
+    t.skip("No Chrome/Edge browser found on this machine.");
+    return;
+  }
+
+  const serverBin = findServerBinary();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nightly-pwa-encryption-"));
+  const journalsDir = path.join(tempRoot, "journals");
+  const chromeProfileDir = path.join(tempRoot, "chrome-profile");
+  fs.mkdirSync(journalsDir, { recursive: true });
+  fs.mkdirSync(chromeProfileDir, { recursive: true });
+
+  const seeded = writeEntryFixture(journalsDir, {
+    createdAt: new Date(2026, 4, 10, 21, 30, 0),
+    title: "Confidential Garden Thoughts",
+    summary: "Planted lavender and felt calm after sunset.",
+    mood: "grateful",
+    tags: ["garden", "calm", "evening"],
+    actionItems: ["Water seedlings tomorrow"],
+    transcript: "Verbatim garden reflection that must be encrypted at rest.",
+  });
+
+  const port = await getFreePort();
+  const cdpPort = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const passphrase = "aurora-borealis-journal-key";
+
+  let serverProc = null;
+  let chromeProc = null;
+  let cdp = null;
+
+  try {
+    serverProc = spawn(serverBin, [], {
+      env: {
+        ...process.env,
+        JOURNALS_DIR: journalsDir,
+        BACKEND_HOST: "127.0.0.1",
+        BACKEND_PORT: String(port),
+        TLS_ENABLED: "false",
+        MDNS_ENABLED: "false",
+        WHISPER_SERVER_URL: "http://127.0.0.1:1",
+        LLAMA_SERVER_URL: "http://127.0.0.1:1",
+      },
+      stdio: "ignore",
+    });
+
+    await waitForHttp(`${baseUrl}/health`);
+
+    chromeProc = spawn(
+      browserPath,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${chromeProfileDir}`,
+        "about:blank",
+      ],
+      { stdio: "ignore" }
+    );
+
+    await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`);
+    const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+    const pageTarget = targets.find((item) => item.type === "page");
+    assert.ok(pageTarget, "Expected a Chrome page target");
+
+    cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+
+    // 1. Open localhost /admin, enable opt-in passphrase encryption & migrate
+    await cdp.send("Page.navigate", { url: `${baseUrl}/admin` });
+    await cdp.waitFor("!document.getElementById('vault-enable-panel').hidden");
+
+    await cdp.eval(`(() => {
+      document.getElementById('enable-passphrase-input').value = ${JSON.stringify(passphrase)};
+      document.getElementById('enable-passphrase-confirm-input').value = ${JSON.stringify(passphrase)};
+      document.getElementById('enable-idle-lock-input').value = '300';
+      document.getElementById('enable-encryption-form').requestSubmit();
+    })()`);
+
+    await cdp.waitFor("!document.getElementById('vault-unlocked-panel').hidden");
+    await cdp.waitFor("document.querySelectorAll('.export-entry-row').length === 1");
+
+    // Verify atomic migration on disk: no leftover plaintext Entry JSON, slug-free .enc exists
+    const diskFiles = fs.readdirSync(journalsDir);
+    const entryJsons = diskFiles.filter((f) => f.endsWith(".json") && f !== ".encryption.json");
+    const encFiles = diskFiles.filter((f) => f.endsWith(".enc"));
+    assert.equal(entryJsons.length, 0);
+    assert.equal(encFiles.length, 1);
+    assert.ok(encFiles[0].endsWith(`_${seeded.id.slice(0, 8)}.enc`));
+    assert.ok(!encFiles[0].toLowerCase().includes("confidential"));
+    assert.ok(!encFiles[0].toLowerCase().includes("garden"));
+
+    // 2. Verify plaintext export links work while unlocked in encrypted mode
+    const exportJsonRes = await fetch(`${baseUrl}/export?format=json`);
+    assert.equal(exportJsonRes.status, 200);
+    const exportJson = await exportJsonRes.json();
+    assert.equal(exportJson.entry_count, 1);
+    assert.equal(exportJson.entries[0].title, "Confidential Garden Thoughts");
+
+    const exportPdfRes = await fetch(`${baseUrl}/entries/${seeded.id}/export?format=pdf`);
+    assert.equal(exportPdfRes.status, 200);
+    const pdfText = await exportPdfRes.text();
+    assert.ok(pdfText.startsWith("%PDF-1.4\n"));
+    assert.ok(pdfText.includes("Confidential Garden Thoughts"));
+
+    // 3. Lock from /admin -> export controls hidden and /export returns 423 Locked
+    await cdp.eval("document.getElementById('admin-lock-btn').click()");
+    await cdp.waitFor("!document.getElementById('vault-unlock-panel').hidden && document.getElementById('export-controls').hidden");
+    const lockedExportRes = await fetch(`${baseUrl}/export?format=json`);
+    assert.equal(lockedExportRes.status, 423);
+
+    // 4. Navigate to iOS PWA (/) while locked -> Unlock Gate shown, wrong passphrase rejected, right passphrase unlocks
+    await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+    await cdp.waitFor("!document.getElementById('vault-gate').hidden && document.getElementById('app-main').hidden");
+    assert.equal(await cdp.eval("document.querySelectorAll('.entry-card').length"), 0);
+
+    await cdp.eval(`(() => {
+      document.getElementById('vault-passphrase-input').value = 'wrong-passphrase-value';
+      document.getElementById('vault-unlock-form').requestSubmit();
+    })()`);
+    await cdp.waitFor("!document.getElementById('vault-gate-error').hidden");
+    assert.match(
+      await cdp.eval("document.getElementById('vault-gate-error').textContent"),
+      /incorrect passphrase/i
+    );
+
+    await cdp.eval(`(() => {
+      document.getElementById('vault-passphrase-input').value = ${JSON.stringify(passphrase)};
+      document.getElementById('vault-unlock-form').requestSubmit();
+    })()`);
+    await cdp.waitFor("document.getElementById('vault-gate').hidden && document.querySelectorAll('.entry-card').length === 1");
+    assert.equal(
+      await cdp.eval("document.querySelector('.entry-card-title').textContent"),
+      "Confidential Garden Thoughts"
+    );
+
+    // 5. Explicitly lock from PWA Settings -> Unlock Gate reappears and zero secrets/entries in browser storage
+    await cdp.eval("document.querySelector('[data-tab=\"settings\"]').click()");
+    await cdp.waitFor("!document.getElementById('pwa-lock-journal-btn').hidden");
+    await cdp.eval("document.getElementById('pwa-lock-journal-btn').click()");
+    await cdp.waitFor("!document.getElementById('vault-gate').hidden && document.getElementById('app-main').hidden");
+
+    const storageSnapshot = await cdp.eval(`JSON.stringify({
+      ls: Object.entries(localStorage),
+      ss: Object.entries(sessionStorage),
+      domEntries: document.querySelectorAll('.entry-card').length,
+    })`);
+    assert.ok(!storageSnapshot.includes(passphrase), "Passphrase must never be persisted in browser storage");
+    assert.ok(!storageSnapshot.includes("Confidential Garden Thoughts"), "Entry titles must not linger after lock");
+    assert.equal(JSON.parse(storageSnapshot).domEntries, 0);
+  } finally {
+    if (cdp) cdp.close();
+    if (chromeProc) chromeProc.kill();
+    if (serverProc) serverProc.kill();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

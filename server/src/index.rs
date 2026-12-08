@@ -9,8 +9,9 @@ use std::path::Path;
 use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
-use crate::journal::{journal_day_for, load_all_entries};
+use crate::journal::{journal_day_for, load_all_entries_with_key};
 use crate::models::{Entry, EntryMetadata, Insights, Mood, MoodPoint, TagCount};
+use crate::vault::VaultKey;
 
 #[derive(Debug, Clone)]
 struct IndexedEntry {
@@ -74,13 +75,33 @@ impl EntryIndex {
         Self::default()
     }
 
-    /// Scan `journals_dir` and replace the in-memory index from disk.
+    /// Scan `journals_dir` and replace the in-memory index from disk (plaintext mode).
     pub fn rebuild(&mut self, journals_dir: &Path) -> usize {
-        self.entries = load_all_entries(journals_dir)
+        self.rebuild_with_key(journals_dir, None)
+    }
+
+    /// Scan `journals_dir` and replace the in-memory index using plaintext or encrypted storage.
+    pub fn rebuild_with_key(&mut self, journals_dir: &Path, key: Option<&VaultKey>) -> usize {
+        self.entries = load_all_entries_with_key(journals_dir, key)
             .into_iter()
             .map(|entry| (entry.id, IndexedEntry::from_entry(&entry)))
             .collect();
         self.entries.len()
+    }
+
+    /// Immediately wipe all Entries from the in-memory index (used on lock / idle auto-lock).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Number of Entries currently held in the in-memory index.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Return `true` if no Entries are currently held in the in-memory index.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Insert or update a single Entry in the index.

@@ -25,6 +25,7 @@ use crate::models::{
     Entry, WEEKLY_REVIEW_INTERPRETATION_LABEL, WeeklyReview, WeeklyReviewDraft,
     WeeklyReviewSyncResponse,
 };
+use crate::vault::{VaultKey, WEEKLY_REVIEW_AAD};
 
 const REVIEWS_DIRNAME: &str = ".weekly-reviews";
 const STATE_FILENAME: &str = "state.json";
@@ -146,11 +147,12 @@ fn state_path(journals_dir: &Path) -> PathBuf {
     weekly_reviews_dir(journals_dir).join(STATE_FILENAME)
 }
 
-fn review_path(journals_dir: &Path, week_start: NaiveDate) -> PathBuf {
-    weekly_reviews_dir(journals_dir).join(format!("{}.json", week_start.format("%Y-%m-%d")))
+fn review_path(journals_dir: &Path, week_start: NaiveDate, encrypted: bool) -> PathBuf {
+    let ext = if encrypted { "enc" } else { "json" };
+    weekly_reviews_dir(journals_dir).join(format!("{}.{ext}", week_start.format("%Y-%m-%d")))
 }
 
-fn write_text_atomically(path: &Path, text: &str) -> io::Result<()> {
+fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Path has no parent"))?;
@@ -166,7 +168,7 @@ fn write_text_atomically(path: &Path, text: &str) -> io::Result<()> {
             .write(true)
             .create_new(true)
             .open(&tmp_path)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
     })();
@@ -181,6 +183,10 @@ fn write_text_atomically(path: &Path, text: &str) -> io::Result<()> {
         return Err(err);
     }
     Ok(())
+}
+
+fn write_text_atomically(path: &Path, text: &str) -> io::Result<()> {
+    write_bytes_atomically(path, text.as_bytes())
 }
 
 fn load_state(journals_dir: &Path) -> PersistedState {
@@ -244,45 +250,82 @@ pub fn set_enabled(journals_dir: &Path, enabled: bool) -> io::Result<bool> {
     Ok(enabled)
 }
 
-fn read_review_file(path: &Path) -> Option<WeeklyReview> {
+fn read_review_file(path: &Path, key: Option<&VaultKey>) -> Option<WeeklyReview> {
     if !path.is_file() {
         return None;
     }
     if path.file_name().and_then(|n| n.to_str()) == Some(STATE_FILENAME) {
         return None;
     }
-    match fs::read_to_string(path) {
-        Ok(contents) => match serde_json::from_str::<WeeklyReview>(&contents) {
-            Ok(review) => match review.validate_and_normalize() {
-                Ok(valid) => Some(valid),
-                Err(errs) => {
-                    warn!(
-                        "Skipping invalid Weekly Review file {}: {} validation error(s)",
-                        path.display(),
-                        errs.len()
-                    );
-                    None
+    let contents = match key {
+        Some(vault_key) => {
+            let raw_bytes = match fs::read(path) {
+                Ok(b) => b,
+                Err(err) => {
+                    warn!("Skipping unreadable encrypted Weekly Review file {}: {err}", path.display());
+                    return None;
                 }
-            },
+            };
+            let decrypted = match vault_key.decrypt_bytes(&raw_bytes, WEEKLY_REVIEW_AAD) {
+                Ok(plain) => plain,
+                Err(err) => {
+                    warn!("Skipping undecryptable Weekly Review file {}: {err}", path.display());
+                    return None;
+                }
+            };
+            match String::from_utf8(decrypted) {
+                Ok(text) => text,
+                Err(err) => {
+                    warn!("Skipping non-UTF8 Weekly Review file {}: {err}", path.display());
+                    return None;
+                }
+            }
+        }
+        None => match fs::read_to_string(path) {
+            Ok(c) => c,
             Err(err) => {
-                warn!("Skipping invalid Weekly Review file {}: {err}", path.display());
+                warn!("Skipping unreadable Weekly Review file {}: {err}", path.display());
+                return None;
+            }
+        },
+    };
+
+    match serde_json::from_str::<WeeklyReview>(&contents) {
+        Ok(review) => match review.validate_and_normalize() {
+            Ok(valid) => Some(valid),
+            Err(errs) => {
+                warn!(
+                    "Skipping invalid Weekly Review file {}: {} validation error(s)",
+                    path.display(),
+                    errs.len()
+                );
                 None
             }
         },
         Err(err) => {
-            warn!("Skipping unreadable Weekly Review file {}: {err}", path.display());
+            warn!("Skipping invalid Weekly Review file {}: {err}", path.display());
             None
         }
     }
 }
 
-fn save_review(journals_dir: &Path, review: &WeeklyReview) -> io::Result<()> {
+fn save_review(
+    journals_dir: &Path,
+    review: &WeeklyReview,
+    key: Option<&VaultKey>,
+) -> io::Result<()> {
     initialize_weekly_reviews_directories(journals_dir)?;
-    let path = review_path(journals_dir, review.week_start);
+    let path = review_path(journals_dir, review.week_start, key.is_some());
     let mut json = serde_json::to_string_pretty(review)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     json.push('\n');
-    write_text_atomically(&path, &json)
+    let payload = match key {
+        Some(vault_key) => vault_key
+            .encrypt_bytes(json.as_bytes(), WEEKLY_REVIEW_AAD)
+            .map_err(|err| io::Error::other(err.to_string()))?,
+        None => json.into_bytes(),
+    };
+    write_bytes_atomically(&path, &payload)
 }
 
 fn reconcile_outdated(
@@ -290,6 +333,7 @@ fn reconcile_outdated(
     mut review: WeeklyReview,
     week_entries: &[(NaiveDate, Entry)],
     now: DateTime<Utc>,
+    key: Option<&VaultKey>,
 ) -> WeeklyReview {
     if review.outdated {
         return review;
@@ -300,7 +344,7 @@ fn reconcile_outdated(
     }
     review.outdated = true;
     review.outdated_at = Some(now);
-    if let Err(err) = save_review(journals_dir, &review) {
+    if let Err(err) = save_review(journals_dir, &review, key) {
         warn!(
             "Could not persist outdated flag for Weekly Review {}: {err}",
             review.week_start
@@ -311,10 +355,19 @@ fn reconcile_outdated(
 
 /// Load a single stored Weekly Review by its Monday `week_start`.
 pub fn load_review(journals_dir: &Path, week_start: NaiveDate) -> Option<WeeklyReview> {
+    load_review_with_key(journals_dir, week_start, None)
+}
+
+/// Load a single stored Weekly Review in plaintext or encrypted mode.
+pub fn load_review_with_key(
+    journals_dir: &Path,
+    week_start: NaiveDate,
+    key: Option<&VaultKey>,
+) -> Option<WeeklyReview> {
     if week_start.weekday() != Weekday::Mon {
         return None;
     }
-    read_review_file(&review_path(journals_dir, week_start))
+    read_review_file(&review_path(journals_dir, week_start, key.is_some()), key)
 }
 
 /// Return all stored Weekly Reviews newest-first, reconciling outdated status.
@@ -324,11 +377,23 @@ pub fn list_reviews(
     day_boundary_hour: u32,
     now: DateTime<Utc>,
 ) -> Vec<WeeklyReview> {
+    list_reviews_with_key(journals_dir, entries, day_boundary_hour, now, None)
+}
+
+/// Return all stored Weekly Reviews newest-first in plaintext or encrypted mode.
+pub fn list_reviews_with_key(
+    journals_dir: &Path,
+    entries: &[Entry],
+    day_boundary_hour: u32,
+    now: DateTime<Utc>,
+    key: Option<&VaultKey>,
+) -> Vec<WeeklyReview> {
     let root = weekly_reviews_dir(journals_dir);
     if !root.is_dir() {
         return Vec::new();
     }
 
+    let expected_ext = if key.is_some() { "enc" } else { "json" };
     let grouped = group_entries_by_week(entries, day_boundary_hour);
     let Ok(read_dir) = fs::read_dir(&root) else {
         return Vec::new();
@@ -338,7 +403,7 @@ pub fn list_reviews(
         .map(|item| item.path())
         .filter(|path| {
             path.is_file()
-                && path.extension().and_then(|ext| ext.to_str()) == Some("json")
+                && path.extension().and_then(|ext| ext.to_str()) == Some(expected_ext)
                 && path.file_name().and_then(|n| n.to_str()) != Some(STATE_FILENAME)
         })
         .collect();
@@ -346,14 +411,20 @@ pub fn list_reviews(
 
     let mut reviews = Vec::new();
     for path in paths {
-        let Some(review) = read_review_file(&path) else {
+        let Some(review) = read_review_file(&path, key) else {
             continue;
         };
         let week_entries = grouped
             .get(&review.week_start)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        reviews.push(reconcile_outdated(journals_dir, review, week_entries, now));
+        reviews.push(reconcile_outdated(
+            journals_dir,
+            review,
+            week_entries,
+            now,
+            key,
+        ));
     }
 
     reviews.sort_by(|a, b| b.week_start.cmp(&a.week_start));
@@ -366,13 +437,23 @@ pub fn mark_week_outdated(
     week_start: NaiveDate,
     now: DateTime<Utc>,
 ) -> Option<WeeklyReview> {
-    let mut existing = load_review(journals_dir, week_start)?;
+    mark_week_outdated_with_key(journals_dir, week_start, now, None)
+}
+
+/// Mark an existing Weekly Review outdated in plaintext or encrypted mode.
+pub fn mark_week_outdated_with_key(
+    journals_dir: &Path,
+    week_start: NaiveDate,
+    now: DateTime<Utc>,
+    key: Option<&VaultKey>,
+) -> Option<WeeklyReview> {
+    let mut existing = load_review_with_key(journals_dir, week_start, key)?;
     if existing.outdated {
         return Some(existing);
     }
     existing.outdated = true;
     existing.outdated_at = Some(now);
-    if let Err(err) = save_review(journals_dir, &existing) {
+    if let Err(err) = save_review(journals_dir, &existing, key) {
         warn!(
             "Could not mark Weekly Review {} outdated: {err}",
             week_start
@@ -427,6 +508,16 @@ pub async fn sync_completed_weeks(
     entries: &[Entry],
     now: DateTime<Utc>,
 ) -> WeeklyReviewSyncResponse {
+    sync_completed_weeks_with_key(client, settings, entries, now, None).await
+}
+
+pub async fn sync_completed_weeks_with_key(
+    client: &reqwest::Client,
+    settings: &Settings,
+    entries: &[Entry],
+    now: DateTime<Utc>,
+    key: Option<&VaultKey>,
+) -> WeeklyReviewSyncResponse {
     let journals_dir = &settings.journals_dir;
     let enabled = is_enabled(journals_dir, settings.weekly_reviews_enabled);
     if !enabled {
@@ -456,7 +547,7 @@ pub async fn sync_completed_weeks(
         if deleted_weeks.contains(&week_key) {
             continue;
         }
-        if load_review(journals_dir, *week_start).is_some() {
+        if load_review_with_key(journals_dir, *week_start, key).is_some() {
             continue;
         }
 
@@ -467,7 +558,7 @@ pub async fn sync_completed_weeks(
         match generate_weekly_review(client, settings, *week_start, week_end, week_entries).await {
             Ok(draft) => {
                 let review = build_review(*week_start, week_entries, draft, now);
-                if let Err(err) = save_review(journals_dir, &review) {
+                if let Err(err) = save_review(journals_dir, &review, key) {
                     warn!("Could not save Weekly Review {week_start}: {err}");
                     error_message = Some("The Weekly Review could not be saved.".to_string());
                     continue;
@@ -495,7 +586,7 @@ pub async fn sync_completed_weeks(
         }
     }
 
-    let reviews = list_reviews(journals_dir, entries, settings.day_boundary_hour, now);
+    let reviews = list_reviews_with_key(journals_dir, entries, settings.day_boundary_hour, now, key);
     WeeklyReviewSyncResponse {
         enabled: true,
         generated_weeks,
@@ -512,6 +603,17 @@ pub async fn regenerate_review(
     entries: &[Entry],
     now: DateTime<Utc>,
 ) -> Result<WeeklyReview, RegenerateError> {
+    regenerate_review_with_key(client, settings, week_start, entries, now, None).await
+}
+
+pub async fn regenerate_review_with_key(
+    client: &reqwest::Client,
+    settings: &Settings,
+    week_start: NaiveDate,
+    entries: &[Entry],
+    now: DateTime<Utc>,
+    key: Option<&VaultKey>,
+) -> Result<WeeklyReview, RegenerateError> {
     let week_end = week_end_for(week_start).map_err(|_| RegenerateError::InvalidWeekStart)?;
     let grouped = group_entries_by_week(entries, settings.day_boundary_hour);
     let week_entries = grouped
@@ -527,7 +629,7 @@ pub async fn regenerate_review(
         .map_err(RegenerateError::Processing)?;
 
     let review = build_review(week_start, week_entries, draft, now);
-    save_review(&settings.journals_dir, &review).map_err(RegenerateError::Io)?;
+    save_review(&settings.journals_dir, &review, key).map_err(RegenerateError::Io)?;
 
     let mut state = load_state(&settings.journals_dir);
     let week_key = week_start.format("%Y-%m-%d").to_string();
@@ -560,10 +662,18 @@ fn unique_trash_destination(trash_dir: &Path, filename: &str) -> PathBuf {
 
 /// Move a Weekly Review to `.weekly-reviews/.trash` and prevent auto-regeneration.
 pub fn delete_review(journals_dir: &Path, week_start: NaiveDate) -> io::Result<Option<PathBuf>> {
+    delete_review_with_key(journals_dir, week_start, None)
+}
+
+pub fn delete_review_with_key(
+    journals_dir: &Path,
+    week_start: NaiveDate,
+    key: Option<&VaultKey>,
+) -> io::Result<Option<PathBuf>> {
     if week_start.weekday() != Weekday::Mon {
         return Ok(None);
     }
-    let source_path = review_path(journals_dir, week_start);
+    let source_path = review_path(journals_dir, week_start, key.is_some());
     if !source_path.is_file() {
         return Ok(None);
     }
