@@ -71,6 +71,29 @@ pub struct AppState {
     pub vault: Arc<JournalVault>,
 }
 
+impl AppState {
+    /// Immediately lock an unlocked encrypted journal, zeroizing the RAM key and
+    /// wiping the in-memory search index (ADR-0005). Returns `true` if the vault
+    /// transitioned from unlocked to locked.
+    pub fn lock_journal(&self) -> bool {
+        if self.vault.lock() {
+            clear_index(self);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Snapshot vault status while enforcing idle auto-lock index clearing.
+    pub fn vault_status_checked(&self) -> VaultStatus {
+        let (status, auto_locked) = self.vault.status((self.clock)());
+        if auto_locked {
+            clear_index(self);
+        }
+        status
+    }
+}
+
 #[derive(Serialize)]
 struct TranscriptionHealth {
     ready: bool,
@@ -124,6 +147,23 @@ pub fn build_app_with_supervisor_clock_and_tls(
     clock: Clock,
     tls: Option<Arc<TlsMaterial>>,
 ) -> io::Result<(Router, Arc<SidecarSupervisor>)> {
+    let (router, state) = build_app_with_state_clock_and_tls(settings, clock, tls)?;
+    let supervisor = Arc::clone(&state.supervisor);
+    Ok((router, supervisor))
+}
+
+pub fn build_app_with_state_and_tls(
+    settings: Settings,
+    tls: Option<Arc<TlsMaterial>>,
+) -> io::Result<(Router, Arc<AppState>)> {
+    build_app_with_state_clock_and_tls(settings, Arc::new(Utc::now), tls)
+}
+
+pub fn build_app_with_state_clock_and_tls(
+    settings: Settings,
+    clock: Clock,
+    tls: Option<Arc<TlsMaterial>>,
+) -> io::Result<(Router, Arc<AppState>)> {
     initialize_journal_directories(&settings.journals_dir)?;
     let vault = Arc::new(JournalVault::load(
         &settings.journals_dir,
@@ -292,9 +332,9 @@ pub fn build_app_with_supervisor_clock_and_tls(
         .fallback(serve_pwa)
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(max_body))
-        .with_state(state);
+        .with_state(Arc::clone(&state));
 
-    Ok((router, supervisor))
+    Ok((router, state))
 }
 
 fn map_json_rejection(rejection: JsonRejection) -> ApiError {

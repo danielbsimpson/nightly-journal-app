@@ -75,6 +75,9 @@ pub struct Settings {
 
     // Opt-in passphrase encryption (ADR-0005)
     pub idle_lock_secs: u64,
+
+    // Native system tray app (ADR-0007)
+    pub tray_enabled: bool,
 }
 
 impl Default for Settings {
@@ -119,6 +122,8 @@ impl Default for Settings {
             pairing_token_ttl_secs: crate::auth::DEFAULT_PAIRING_TOKEN_TTL_SECS,
 
             idle_lock_secs: crate::vault::DEFAULT_IDLE_LOCK_SECS,
+
+            tray_enabled: true,
         }
     }
 }
@@ -387,6 +392,10 @@ impl Settings {
 
         if let Ok(val) = env::var("IDLE_LOCK_SECS") {
             settings.idle_lock_secs = parse_positive_u64("IDLE_LOCK_SECS", &val)?;
+        }
+
+        if let Ok(val) = env::var("TRAY_ENABLED") {
+            settings.tray_enabled = parse_bool("TRAY_ENABLED", &val)?;
         }
 
         Ok(settings)
