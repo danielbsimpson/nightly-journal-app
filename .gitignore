@@ -1,15 +1,14 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
+# Rust
+target/
+
+# Legacy local Python environments/caches (if left over from pre-cutover checkouts)
 .venv/
-venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
 
 # Node
 node_modules/
-
-# Rust
-target/
 
 # Local Root CA and leaf certificates
 certs/
@@ -23,11 +22,6 @@ certs/
 *.webm
 *.m4a
 *.ogg
-!backend/tests/fixtures/*.wav
-
-# Development caches
-.pytest_cache/
-.ruff_cache/
 
 # Journal entries are personal data — never commit them.
 # The folders themselves are tracked so a fresh clone has somewhere to write.

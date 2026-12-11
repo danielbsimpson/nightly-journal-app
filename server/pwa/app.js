@@ -37,6 +37,7 @@ const state = {
     busy: false,
     error: "",
     status: "",
+    pendingConfirm: null,
   },
   prompts: [],
   promptIndex: 0,
@@ -1213,11 +1214,17 @@ function renderWeeklyReviews() {
 
     actions.append(regenBtn, deleteBtn);
 
+    const pending = state.weeklyReviews.pendingConfirm;
+    const regenConfirmOpen =
+      !busy && pending?.weekStart === review.week_start && pending?.action === "regenerate";
+    const deleteConfirmOpen =
+      !busy && pending?.weekStart === review.week_start && pending?.action === "delete";
+
     const regenConfirm = document.createElement("div");
     regenConfirm.className = "confirm-bar";
     regenConfirm.dataset.confirm = "regenerate";
     regenConfirm.setAttribute("role", "alert");
-    regenConfirm.hidden = true;
+    regenConfirm.hidden = !regenConfirmOpen;
     const regenCopy = document.createElement("span");
     regenCopy.textContent = "Replace this Weekly Review with a fresh model interpretation?";
     const regenConfirmActions = document.createElement("div");
@@ -1238,7 +1245,7 @@ function renderWeeklyReviews() {
     deleteConfirm.className = "confirm-bar";
     deleteConfirm.dataset.confirm = "delete";
     deleteConfirm.setAttribute("role", "alert");
-    deleteConfirm.hidden = true;
+    deleteConfirm.hidden = !deleteConfirmOpen;
     const deleteCopy = document.createElement("span");
     deleteCopy.textContent = "Move this Weekly Review to trash?";
     const deleteConfirmActions = document.createElement("div");
@@ -1256,24 +1263,36 @@ function renderWeeklyReviews() {
     deleteConfirm.append(deleteCopy, deleteConfirmActions);
 
     regenBtn.addEventListener("click", () => {
+      state.weeklyReviews.pendingConfirm = {
+        weekStart: review.week_start,
+        action: "regenerate",
+      };
       deleteConfirm.hidden = true;
       regenConfirm.hidden = false;
     });
     cancelRegenBtn.addEventListener("click", () => {
+      state.weeklyReviews.pendingConfirm = null;
       regenConfirm.hidden = true;
     });
     confirmRegenBtn.addEventListener("click", () => {
+      state.weeklyReviews.pendingConfirm = null;
       regenerateWeeklyReview(review.week_start);
     });
 
     deleteBtn.addEventListener("click", () => {
+      state.weeklyReviews.pendingConfirm = {
+        weekStart: review.week_start,
+        action: "delete",
+      };
       regenConfirm.hidden = true;
       deleteConfirm.hidden = false;
     });
     cancelDeleteBtn.addEventListener("click", () => {
+      state.weeklyReviews.pendingConfirm = null;
       deleteConfirm.hidden = true;
     });
     confirmDeleteBtn.addEventListener("click", () => {
+      state.weeklyReviews.pendingConfirm = null;
       deleteWeeklyReview(review.week_start);
     });
 

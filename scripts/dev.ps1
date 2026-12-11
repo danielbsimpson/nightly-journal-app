@@ -1,51 +1,55 @@
 param(
-    [ValidateSet("start", "backend", "frontend", "clean")]
+    [ValidateSet("start", "headless", "build", "test", "test-pwa", "check", "clean")]
     [string] $Task = "start"
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$venvPython = Join-Path $repoRoot ".venv\Scripts\python.exe"
+$manifest = Join-Path $repoRoot "server\Cargo.toml"
+
 Push-Location $repoRoot
 try {
-    if ($Task -eq "clean") {
-        if (Test-Path $venvPython) {
-            & $venvPython (Join-Path $PSScriptRoot "clean.py")
+    $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+    if (-not $cargo) {
+        throw "Rust/Cargo was not found on PATH. Install rustup from https://rustup.rs and retry."
+    }
+
+    switch ($Task) {
+        "start" {
+            Write-Host "Starting Nightly Journal Rust server (with system tray)..."
+            & $cargo.Source run --manifest-path $manifest
         }
-        else {
-            $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
-            if (-not $pythonCommand) {
-                throw "Python was not found. Run .\scripts\setup.ps1 first."
+        "headless" {
+            Write-Host "Starting Nightly Journal Rust server in headless mode (--no-tray)..."
+            & $cargo.Source run --manifest-path $manifest -- --no-tray
+        }
+        "build" {
+            & $cargo.Source build --manifest-path $manifest
+        }
+        "test" {
+            & $cargo.Source test --manifest-path $manifest
+        }
+        "test-pwa" {
+            & $cargo.Source build --manifest-path $manifest
+            if ($LASTEXITCODE -ne 0) {
+                throw "Cargo build failed."
             }
-            & $pythonCommand.Source (Join-Path $PSScriptRoot "clean.py")
+            $node = Get-Command node -ErrorAction SilentlyContinue
+            if (-not $node) {
+                throw "Node.js (20+) is required to run the mobile PWA browser acceptance suite."
+            }
+            & $node.Source --test (Join-Path $repoRoot "server\tests\pwa_acceptance.mjs")
         }
-        if ($LASTEXITCODE -ne 0) {
-            throw "Cleanup failed."
+        "check" {
+            & $cargo.Source clippy --manifest-path $manifest --all-targets
         }
-        return
+        "clean" {
+            & $cargo.Source clean --manifest-path $manifest
+        }
     }
 
-    if (-not (Test-Path $venvPython)) {
-        throw "The virtual environment is missing. Run .\scripts\setup.ps1 first."
-    }
-
-    if ($Task -eq "frontend") {
-        Write-Host "Serving the frontend and API together via backend.server"
-    }
-    elseif ($Task -eq "backend") {
-        Write-Host "Running the backend with reload via backend.server"
-    }
-    else {
-        Write-Host "Starting Nightly Journal via backend.server"
-    }
-
-    $arguments = @("-m", "backend.server")
-    if ($Task -ne "start") {
-        $arguments += "--reload"
-    }
-    & $venvPython @arguments
     if ($LASTEXITCODE -ne 0) {
-        throw "The local app stopped with an error."
+        throw "Task '$Task' failed with exit code $LASTEXITCODE."
     }
 }
 finally {

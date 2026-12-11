@@ -241,6 +241,7 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
       DAY_BOUNDARY_HOUR: "4",
       TLS_ENABLED: "false",
       MDNS_ENABLED: "false",
+      TRAY_ENABLED: "false",
     },
     stdio: "ignore",
   });
@@ -533,6 +534,7 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
       DAY_BOUNDARY_HOUR: "4",
       TLS_ENABLED: "false",
       MDNS_ENABLED: "false",
+      TRAY_ENABLED: "false",
       WHISPER_SERVER_URL: whisperMock.url,
       LLAMA_SERVER_URL: llamaMock.url,
     },
@@ -777,6 +779,7 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
       DAY_BOUNDARY_HOUR: "4",
       TLS_ENABLED: "false",
       MDNS_ENABLED: "false",
+      TRAY_ENABLED: "false",
     },
     stdio: "ignore",
   });
@@ -965,6 +968,7 @@ test("iOS PWA mobile acceptance: Settings manual server URL override persists wi
       BACKEND_PORT: String(portA),
       TLS_ENABLED: "false",
       MDNS_ENABLED: "false",
+      TRAY_ENABLED: "false",
     },
     stdio: "ignore",
   });
@@ -978,6 +982,7 @@ test("iOS PWA mobile acceptance: Settings manual server URL override persists wi
       BACKEND_PORT: String(portB),
       TLS_ENABLED: "false",
       MDNS_ENABLED: "false",
+      TRAY_ENABLED: "false",
     },
     stdio: "ignore",
   });
@@ -1183,6 +1188,7 @@ test("iOS PWA mobile acceptance: Weekly Reviews toggle, sync, outdated on Entry 
       LLAMA_SERVER_URL: `http://127.0.0.1:${llamaPort}`,
       TLS_ENABLED: "false",
       MDNS_ENABLED: "false",
+      TRAY_ENABLED: "false",
     },
     stdio: "ignore",
   });
@@ -1272,9 +1278,11 @@ test("iOS PWA mobile acceptance: Weekly Reviews toggle, sync, outdated on Entry 
     })()`);
     await cdp.waitFor("document.getElementById('detail-summary').textContent === 'Updated summary with extra reflections.'");
 
-    // Return to Insights tab -> verify Outdated badge is shown
+    // Return to Insights tab -> verify Outdated badge is shown and sync has settled
     await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
-    await cdp.waitFor("document.querySelector('.weekly-review-card .outdated-badge') !== null");
+    await cdp.waitFor(
+      "document.querySelector('.weekly-review-card .outdated-badge') !== null && document.querySelector('.weekly-review-card [data-action=\"regenerate\"]')?.disabled === false"
+    );
 
     // 4. Regenerate Weekly Review with inline confirmation
     await cdp.eval("document.querySelector('.weekly-review-card [data-action=\"regenerate\"]').click()");
@@ -1337,6 +1345,7 @@ test("localhost admin UI generates QR pairing code, PWA handles ?pair= onboardin
         BACKEND_PORT: String(port),
         TLS_ENABLED: "false",
         MDNS_ENABLED: "false",
+        TRAY_ENABLED: "false",
         WHISPER_SERVER_URL: "http://127.0.0.1:1",
         LLAMA_SERVER_URL: "http://127.0.0.1:1",
       },
@@ -1465,6 +1474,7 @@ test("opt-in passphrase encryption, slug-free .enc migration, mobile PWA unlock/
         BACKEND_PORT: String(port),
         TLS_ENABLED: "false",
         MDNS_ENABLED: "false",
+        TRAY_ENABLED: "false",
         WHISPER_SERVER_URL: "http://127.0.0.1:1",
         LLAMA_SERVER_URL: "http://127.0.0.1:1",
       },

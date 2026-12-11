@@ -1,22 +1,26 @@
-ifeq ($(OS),Windows_NT)
-PYTHON ?= .venv/Scripts/python.exe
-else
-PYTHON ?= .venv/bin/python
-endif
-HOST ?= 127.0.0.1
-PORT ?= 8000
+CARGO ?= cargo
+NODE ?= node
+MANIFEST := server/Cargo.toml
 
-.PHONY: start backend frontend clean
+.PHONY: start headless build test test-pwa check clean
 
 start:
-	$(PYTHON) -m backend.server
+	$(CARGO) run --manifest-path $(MANIFEST)
 
-backend:
-	$(PYTHON) -m backend.server --reload
+headless:
+	$(CARGO) run --manifest-path $(MANIFEST) -- --no-tray
 
-frontend:
-	@echo "Serving the frontend and API together via backend.server"
-	$(PYTHON) -m backend.server --reload
+build:
+	$(CARGO) build --manifest-path $(MANIFEST)
+
+test:
+	$(CARGO) test --manifest-path $(MANIFEST)
+
+test-pwa: build
+	$(NODE) --test server/tests/pwa_acceptance.mjs
+
+check:
+	$(CARGO) clippy --manifest-path $(MANIFEST) --all-targets
 
 clean:
-	$(PYTHON) scripts/clean.py
+	$(CARGO) clean --manifest-path $(MANIFEST)

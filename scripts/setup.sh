@@ -5,28 +5,26 @@ script_dir=$(dirname -- "$0")
 repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 cd "$repo_root"
 
-python_command=${PYTHON:-python3}
-if ! command -v "$python_command" >/dev/null 2>&1; then
-  echo "Python 3.10 or newer is required. Install Python and retry." >&2
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "Rust/Cargo (edition 2024 / Rust 1.85+) is required. Install via https://rustup.rs and retry." >&2
   exit 1
 fi
 
-if ! "$python_command" -c 'import sys; raise SystemExit(sys.version_info < (3, 10))'; then
-  echo "Python 3.10 or newer is required." >&2
-  exit 1
-fi
-
-if [ ! -x .venv/bin/python ]; then
-  "$python_command" -m venv .venv
-fi
-
-.venv/bin/python -m pip install -r requirements.txt
 mkdir -p journals/.trash
+
+if command -v whisper-server >/dev/null 2>&1; then
+  echo "Found whisper-server: $(command -v whisper-server)"
+else
+  echo "Warning: whisper-server was not found on PATH. Transcription will be unavailable until WHISPER_SERVER_BIN or WHISPER_SERVER_URL is configured." >&2
+fi
 
 if command -v llama-server >/dev/null 2>&1; then
   echo "Found llama-server: $(command -v llama-server)"
 else
-  echo "Warning: llama-server was not found on PATH. Processing will be unavailable until it is installed and running." >&2
+  echo "Warning: llama-server was not found on PATH. Processing will be unavailable until LLAMA_SERVER_BIN or LLAMA_SERVER_URL is configured." >&2
 fi
 
-echo "Setup complete. Configure .env, then run: make start"
+echo "Building Nightly Journal Rust server..."
+cargo build --manifest-path server/Cargo.toml
+
+echo "Setup complete. Copy .env.example to .env, then run: make start"

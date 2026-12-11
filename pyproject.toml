@@ -1,5 +1,0 @@
-[tool.pytest.ini_options]
-addopts = "-m 'not live'"
-markers = [
-    "live: opt-in live smoke tests requiring local Whisper model and running llama-server",
-]
