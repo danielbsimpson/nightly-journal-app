@@ -1610,27 +1610,35 @@ async fn export_journal(
     let key = resolve_vault_key(&state)?;
     let entries = load_all_entries_with_key(&state.settings.journals_dir, key.as_ref());
     let now = (state.clock)();
+    // Saved Weekly Reviews are exported even while generation is disabled: they are
+    // the Author's stored data and belong in a complete backup.
+    let weekly_reviews = list_weekly_reviews(
+        &state.settings.journals_dir,
+        &entries,
+        state.settings.day_boundary_hour,
+        now,
+        key.as_ref(),
+    );
+    let day_boundary_hour = state.settings.day_boundary_hour;
 
     let (content_type, filename, bytes) = match format {
         ExportFormat::Json => (
             "application/json; charset=utf-8",
             "nightly-journal-export.json",
-            render_json_export(&entries, state.settings.day_boundary_hour, now),
+            render_json_export(&entries, &weekly_reviews, day_boundary_hour, now),
         ),
         ExportFormat::Markdown => (
             "text/markdown; charset=utf-8",
             "nightly-journal-export.md",
-            render_markdown_export(&entries, state.settings.day_boundary_hour),
+            render_markdown_export(&entries, &weekly_reviews, day_boundary_hour),
         ),
         ExportFormat::Zip => (
             "application/zip",
             "nightly-journal-export.zip",
-            render_markdown_zip_export(&entries, state.settings.day_boundary_hour).map_err(
-                |err| {
-                    error!("Could not build ZIP export: {err}");
-                    ApiError::internal("Could not generate ZIP export.")
-                },
-            )?,
+            render_markdown_zip_export(&entries, &weekly_reviews, day_boundary_hour).map_err(|err| {
+                error!("Could not build ZIP export: {err}");
+                ApiError::internal("Could not generate ZIP export.")
+            })?,
         ),
     };
 

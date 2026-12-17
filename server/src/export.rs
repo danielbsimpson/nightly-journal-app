@@ -1,7 +1,8 @@
-//! Portable plaintext export formatters for saved journal Entries.
+//! Portable plaintext export formatters for saved journal Entries and Weekly Reviews.
 //!
-//! Operates strictly on saved `Entry` records (decrypted in memory when encryption
-//! is enabled and unlocked) — never Drafts and never files inside `.trash`.
+//! Operates strictly on saved `Entry` and `WeeklyReview` records (decrypted in memory
+//! when encryption is enabled and unlocked) — never Drafts and never files inside
+//! `.trash`. The bulk JSON schema is documented in `docs/export-schema.md`.
 
 use std::io::{self, Cursor, Write};
 
@@ -11,9 +12,9 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::journal::{journal_day_for, slugify_title};
-use crate::models::{Entry, EntryDetail};
+use crate::models::{Entry, EntryDetail, WeeklyReview};
 
-pub const EXPORT_SCHEMA_VERSION: u32 = 1;
+pub const EXPORT_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -71,6 +72,16 @@ fn sorted_entries(entries: &[Entry]) -> Vec<&Entry> {
     ordered
 }
 
+fn sorted_reviews(reviews: &[WeeklyReview]) -> Vec<&WeeklyReview> {
+    let mut ordered: Vec<&WeeklyReview> = reviews.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.week_start
+            .cmp(&b.week_start)
+            .then_with(|| a.id.to_string().cmp(&b.id.to_string()))
+    });
+    ordered
+}
+
 fn format_utc(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -95,9 +106,10 @@ fn yaml_scalar(value: &str) -> String {
     }
 }
 
-/// Serialize all saved Entries into the portable JSON backup format.
+/// Serialize all saved Entries and Weekly Reviews into the portable JSON backup format.
 pub fn render_json_export(
     entries: &[Entry],
+    weekly_reviews: &[WeeklyReview],
     day_boundary_hour: u32,
     exported_at: DateTime<Utc>,
 ) -> Vec<u8> {
@@ -115,6 +127,8 @@ pub fn render_json_export(
         "exported_at": format_utc(exported_at),
         "entry_count": details.len(),
         "entries": details,
+        "weekly_review_count": weekly_reviews.len(),
+        "weekly_reviews": sorted_reviews(weekly_reviews),
     });
 
     let mut out = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
@@ -154,13 +168,10 @@ fn render_entry_markdown_body(entry: &Entry, day_boundary_hour: u32) -> String {
     sections.push(format!("## Summary\n\n{}", entry.summary));
 
     if !entry.action_items.is_empty() {
-        let items_md = entry
-            .action_items
-            .iter()
-            .map(|item| format!("- {item}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(format!("## Action Items\n\n{items_md}"));
+        sections.push(format!(
+            "## Action Items\n\n{}",
+            markdown_bullets(&entry.action_items)
+        ));
     }
 
     sections.push(format!("## Transcript\n\n{}", entry.raw_transcript));
@@ -198,24 +209,143 @@ pub fn render_entry_markdown(entry: &Entry, day_boundary_hour: u32) -> String {
     format!("{}\n\n{body}\n", fm.join("\n"))
 }
 
-/// Render all saved Entries into a single readable Markdown document.
-pub fn render_markdown_export(entries: &[Entry], day_boundary_hour: u32) -> Vec<u8> {
+fn markdown_bullets(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| format!("- {item}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Render a Weekly Review body whose title uses `heading` (e.g. `#` or `##`).
+///
+/// The review is always introduced by its interpretation label so it can never be
+/// mistaken for the Author's own words.
+fn render_weekly_review_markdown_body(review: &WeeklyReview, heading: &str) -> String {
+    let entry_noun = if review.source_entry_count == 1 {
+        "Entry"
+    } else {
+        "Entries"
+    };
+    let mut callout = format!(
+        "> **{}** — generated from {} {entry_noun} on {}. This is the model's reading of the week, not the Author's own words.",
+        review.interpretation_label,
+        review.source_entry_count,
+        format_utc(review.generated_at)
+    );
+    if review.outdated {
+        callout
+            .push_str("\n>\n> Outdated: source Entries changed after this Weekly Review was generated.");
+    }
+
+    let mut sections = vec![
+        format!("{heading} {}", review.title),
+        format!(
+            "**Week:** {} – {}",
+            review.week_start.format("%Y-%m-%d"),
+            review.week_end.format("%Y-%m-%d")
+        ),
+        callout,
+        format!("{heading}# Overview\n\n{}", review.overview),
+        format!("{heading}# Themes\n\n{}", markdown_bullets(&review.themes)),
+    ];
+    if !review.highlights.is_empty() {
+        sections.push(format!(
+            "{heading}# Highlights\n\n{}",
+            markdown_bullets(&review.highlights)
+        ));
+    }
+    if !review.open_threads.is_empty() {
+        sections.push(format!(
+            "{heading}# Open Threads\n\n{}",
+            markdown_bullets(&review.open_threads)
+        ));
+    }
+    sections.join("\n\n")
+}
+
+/// Render a single saved Weekly Review as standalone Markdown with YAML frontmatter.
+pub fn render_weekly_review_markdown(review: &WeeklyReview) -> String {
+    let outdated_at = match review.outdated_at {
+        Some(dt) => format_utc(dt),
+        None => "null".to_string(),
+    };
+    let mut fm = vec![
+        "---".to_string(),
+        format!("id: {}", review.id),
+        "type: weekly_review".to_string(),
+        format!("week_start: {}", review.week_start.format("%Y-%m-%d")),
+        format!("week_end: {}", review.week_end.format("%Y-%m-%d")),
+        format!("generated_at: {}", format_utc(review.generated_at)),
+        format!(
+            "is_model_interpretation: {}",
+            review.is_model_interpretation
+        ),
+        format!(
+            "interpretation_label: {}",
+            yaml_scalar(&review.interpretation_label)
+        ),
+        format!("outdated: {}", review.outdated),
+        format!("outdated_at: {outdated_at}"),
+        "source_entry_ids:".to_string(),
+    ];
+    for id in &review.source_entry_ids {
+        fm.push(format!("  - {id}"));
+    }
+    fm.push("---".to_string());
+
+    let body = render_weekly_review_markdown_body(review, "#");
+    format!("{}\n\n{body}\n", fm.join("\n"))
+}
+
+/// Build a readable, unique ZIP path for a Weekly Review keyed by its Monday.
+pub fn weekly_review_export_filename(review: &WeeklyReview) -> String {
+    format!(
+        "weekly-reviews/{}_weekly-review.md",
+        review.week_start.format("%Y-%m-%d")
+    )
+}
+
+/// Render all saved Entries and Weekly Reviews into a single readable Markdown document.
+pub fn render_markdown_export(
+    entries: &[Entry],
+    weekly_reviews: &[WeeklyReview],
+    day_boundary_hour: u32,
+) -> Vec<u8> {
     let ordered = sorted_entries(entries);
-    if ordered.is_empty() {
+    let reviews = sorted_reviews(weekly_reviews);
+    if ordered.is_empty() && reviews.is_empty() {
         return b"# Voice Journal Export\n\nNo saved Entries.\n".to_vec();
     }
-    let rendered: Vec<String> = ordered
-        .into_iter()
-        .map(|entry| render_entry_markdown_body(entry, day_boundary_hour))
-        .collect();
-    let mut out = rendered.join("\n\n---\n\n");
+
+    let mut out = if ordered.is_empty() {
+        "# Voice Journal Export\n\nNo saved Entries.".to_string()
+    } else {
+        ordered
+            .into_iter()
+            .map(|entry| render_entry_markdown_body(entry, day_boundary_hour))
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n")
+    };
+
+    if !reviews.is_empty() {
+        let rendered_reviews = reviews
+            .into_iter()
+            .map(|review| render_weekly_review_markdown_body(review, "##"))
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n");
+        out.push_str("\n\n---\n\n# Weekly Reviews\n\n");
+        out.push_str(&rendered_reviews);
+    }
     out.push('\n');
     out.into_bytes()
 }
 
-/// Bundle all saved Entries as individual Markdown files inside a ZIP archive.
+/// Bundle all saved Entries and Weekly Reviews as individual Markdown files inside a
+/// ZIP archive. Weekly Reviews live under `weekly-reviews/`.
 pub fn render_markdown_zip_export(
     entries: &[Entry],
+    weekly_reviews: &[WeeklyReview],
     day_boundary_hour: u32,
 ) -> io::Result<Vec<u8>> {
     let ordered = sorted_entries(entries);
@@ -227,6 +357,14 @@ pub fn render_markdown_zip_export(
         for entry in ordered {
             let filename = entry_export_filename(entry, day_boundary_hour, "md");
             let markdown = render_entry_markdown(entry, day_boundary_hour);
+            archive
+                .start_file(filename, options)
+                .map_err(|err| io::Error::other(err.to_string()))?;
+            archive.write_all(markdown.as_bytes())?;
+        }
+        for review in sorted_reviews(weekly_reviews) {
+            let filename = weekly_review_export_filename(review);
+            let markdown = render_weekly_review_markdown(review);
             archive
                 .start_file(filename, options)
                 .map_err(|err| io::Error::other(err.to_string()))?;
@@ -642,6 +780,7 @@ pub fn render_entry_pdf(entry: &Entry, day_boundary_hour: u32) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::models::Mood;
+    use chrono::NaiveDate;
     use std::io::Read;
     use uuid::Uuid;
 
@@ -663,23 +802,223 @@ mod tests {
         }
     }
 
+    fn sample_review() -> WeeklyReview {
+        WeeklyReview {
+            id: Uuid::parse_str("abcdef01-2345-4678-9abc-def012345678").unwrap(),
+            week_start: NaiveDate::from_ymd_opt(2026, 5, 4).unwrap(),
+            week_end: NaiveDate::from_ymd_opt(2026, 5, 10).unwrap(),
+            generated_at: DateTime::parse_from_rfc3339("2026-05-11T09:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            is_model_interpretation: true,
+            interpretation_label: "Model interpretation".to_string(),
+            title: "A Grounded Week".to_string(),
+            overview: "You returned often to gratitude for small moments.".to_string(),
+            themes: vec!["gratitude".into(), "rest".into()],
+            highlights: vec!["The evening walk home".into()],
+            open_threads: vec!["Calling Mom".into()],
+            source_entry_ids: vec![
+                Uuid::parse_str("12345678-1234-4123-8123-123456789abc").unwrap(),
+            ],
+            source_entry_count: 1,
+            source_fingerprint: "f".repeat(64),
+            outdated: false,
+            outdated_at: None,
+        }
+    }
+
+    #[test]
+    fn json_export_includes_prompt_and_saved_weekly_reviews() {
+        let entry = sample_entry();
+        let review = sample_review();
+        let bytes = render_json_export(
+            std::slice::from_ref(&entry),
+            std::slice::from_ref(&review),
+            4,
+            Utc::now(),
+        );
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["schema_version"], 2);
+        assert_eq!(parsed["entries"][0]["prompt"], "What went well today?");
+        assert_eq!(parsed["weekly_review_count"], 1);
+        let exported = &parsed["weekly_reviews"][0];
+        assert_eq!(exported["week_start"], "2026-05-04");
+        assert_eq!(exported["week_end"], "2026-05-10");
+        assert_eq!(exported["title"], "A Grounded Week");
+        assert_eq!(exported["is_model_interpretation"], true);
+        assert_eq!(exported["interpretation_label"], "Model interpretation");
+        assert_eq!(exported["themes"], serde_json::json!(["gratitude", "rest"]));
+        assert_eq!(
+            exported["source_entry_ids"],
+            serde_json::json!(["12345678-1234-4123-8123-123456789abc"])
+        );
+    }
+
+    #[test]
+    fn json_export_orders_weekly_reviews_chronologically() {
+        let mut later = sample_review();
+        later.week_start = NaiveDate::from_ymd_opt(2026, 5, 11).unwrap();
+        later.week_end = NaiveDate::from_ymd_opt(2026, 5, 17).unwrap();
+        let earlier = sample_review();
+        let bytes = render_json_export(&[], &[later, earlier], 4, Utc::now());
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["entry_count"], 0);
+        assert_eq!(parsed["weekly_reviews"][0]["week_start"], "2026-05-04");
+        assert_eq!(parsed["weekly_reviews"][1]["week_start"], "2026-05-11");
+    }
+
+    #[test]
+    fn markdown_export_renders_prompt_apart_from_transcript_and_labels_weekly_reviews() {
+        let entry = sample_entry();
+        let review = sample_review();
+        let md = String::from_utf8(render_markdown_export(
+            std::slice::from_ref(&entry),
+            std::slice::from_ref(&review),
+            4,
+        ))
+        .unwrap();
+
+        let prompt_at = md.find("## Prompt\n\nWhat went well today?").unwrap();
+        let transcript_at = md
+            .find("## Transcript\n\nI walked home tonight and felt really grateful.")
+            .unwrap();
+        assert!(prompt_at < transcript_at);
+
+        let reviews_at = md.find("# Weekly Reviews").unwrap();
+        assert!(reviews_at > transcript_at);
+        assert!(md.contains("## A Grounded Week"));
+        assert!(md.contains("**Week:** 2026-05-04 – 2026-05-10"));
+        assert!(md.contains("> **Model interpretation** — generated from 1 Entry"));
+        assert!(md.contains("### Overview\n\nYou returned often to gratitude for small moments."));
+        assert!(md.contains("### Themes\n\n- gratitude\n- rest"));
+        assert!(md.contains("### Highlights\n\n- The evening walk home"));
+        assert!(md.contains("### Open Threads\n\n- Calling Mom"));
+    }
+
+    #[test]
+    fn markdown_export_flags_outdated_weekly_reviews_and_handles_reviews_without_entries() {
+        let mut review = sample_review();
+        review.outdated = true;
+        let md = String::from_utf8(render_markdown_export(&[], &[review], 4)).unwrap();
+        assert!(md.contains("No saved Entries."));
+        assert!(md.contains("# Weekly Reviews"));
+        assert!(md.contains("Outdated: source Entries changed after this Weekly Review was generated."));
+    }
+
+    #[test]
+    fn zip_export_bundles_entries_with_prompts_and_labelled_weekly_reviews() {
+        let entry = sample_entry();
+        let review = sample_review();
+        let zip_bytes = render_markdown_zip_export(
+            std::slice::from_ref(&entry),
+            std::slice::from_ref(&review),
+            4,
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        assert_eq!(archive.len(), 2);
+
+        let mut entry_text = String::new();
+        archive
+            .by_name("2026-05-10_evening-walk-home_12345678.md")
+            .unwrap()
+            .read_to_string(&mut entry_text)
+            .unwrap();
+        assert!(entry_text.contains("## Prompt\n\nWhat went well today?"));
+        assert!(
+            entry_text.contains("## Transcript\n\nI walked home tonight and felt really grateful.")
+        );
+
+        let mut review_text = String::new();
+        archive
+            .by_name("weekly-reviews/2026-05-04_weekly-review.md")
+            .unwrap()
+            .read_to_string(&mut review_text)
+            .unwrap();
+        assert!(
+            review_text.starts_with(
+                "---\nid: abcdef01-2345-4678-9abc-def012345678\ntype: weekly_review\n"
+            )
+        );
+        assert!(review_text.contains("is_model_interpretation: true"));
+        assert!(review_text.contains("interpretation_label: \"Model interpretation\""));
+        assert!(
+            review_text.contains("source_entry_ids:\n  - 12345678-1234-4123-8123-123456789abc")
+        );
+        assert!(review_text.contains("# A Grounded Week"));
+        assert!(review_text.contains("> **Model interpretation** — generated from 1 Entry"));
+        assert!(review_text.contains("## Themes\n\n- gratitude\n- rest"));
+    }
+
+    #[test]
+    fn single_entry_text_and_pdf_include_prompt_before_verbatim_transcript() {
+        let entry = sample_entry();
+
+        let txt = render_entry_text(&entry, 4);
+        let prompt_at = txt.find("Prompt\nWhat went well today?").unwrap();
+        let transcript_at = txt
+            .find("Transcript\nI walked home tonight and felt really grateful.\n")
+            .unwrap();
+        assert!(prompt_at < transcript_at);
+        assert!(txt.ends_with("Transcript\nI walked home tonight and felt really grateful.\n"));
+
+        let pdf = String::from_utf8_lossy(&render_entry_pdf(&entry, 4)).into_owned();
+        let prompt_heading = pdf.find("(Prompt) Tj").unwrap();
+        let prompt_body = pdf.find("(What went well today?) Tj").unwrap();
+        let transcript_heading = pdf.find("(Transcript) Tj").unwrap();
+        let transcript_body = pdf
+            .find("(I walked home tonight and felt really grateful.) Tj")
+            .unwrap();
+        assert!(prompt_heading < prompt_body);
+        assert!(prompt_body < transcript_heading);
+        assert!(transcript_heading < transcript_body);
+    }
+
+    #[test]
+    fn single_entry_exports_omit_prompt_section_when_entry_has_no_prompt() {
+        let mut entry = sample_entry();
+        entry.prompt = None;
+
+        assert!(!render_entry_text(&entry, 4).contains("Prompt\n"));
+        assert!(!render_entry_markdown(&entry, 4).contains("## Prompt"));
+        let pdf = String::from_utf8_lossy(&render_entry_pdf(&entry, 4)).into_owned();
+        assert!(!pdf.contains("(Prompt) Tj"));
+
+        let json: serde_json::Value =
+            serde_json::from_slice(&render_entry_json(&entry, 4)).unwrap();
+        assert!(json["prompt"].is_null());
+    }
+
+    #[test]
+    fn single_entry_markdown_and_json_include_prompt() {
+        let entry = sample_entry();
+        let md = render_entry_markdown(&entry, 4);
+        let prompt_at = md.find("## Prompt\n\nWhat went well today?").unwrap();
+        assert!(prompt_at < md.find("## Transcript").unwrap());
+        let json: serde_json::Value =
+            serde_json::from_slice(&render_entry_json(&entry, 4)).unwrap();
+        assert_eq!(json["prompt"], "What went well today?");
+        assert_eq!(json["raw_transcript"], "I walked home tonight and felt really grateful.");
+    }
+
     #[test]
     fn renders_json_markdown_zip_text_and_pdf_exports() {
         let entry = sample_entry();
         let now = Utc::now();
 
-        let json_bytes = render_json_export(std::slice::from_ref(&entry), 4, now);
+        let json_bytes = render_json_export(std::slice::from_ref(&entry), &[], 4, now);
         let parsed: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
-        assert_eq!(parsed["schema_version"], 1);
+        assert_eq!(parsed["schema_version"], 2);
         assert_eq!(parsed["entry_count"], 1);
         assert_eq!(parsed["entries"][0]["title"], "Evening Walk Home");
 
-        let md = String::from_utf8(render_markdown_export(std::slice::from_ref(&entry), 4)).unwrap();
+        let md = String::from_utf8(render_markdown_export(std::slice::from_ref(&entry), &[], 4))
+            .unwrap();
         assert!(md.contains("# Evening Walk Home"));
         assert!(md.contains("## Transcript"));
         assert!(md.contains("I walked home tonight"));
 
-        let zip_bytes = render_markdown_zip_export(std::slice::from_ref(&entry), 4).unwrap();
+        let zip_bytes = render_markdown_zip_export(std::slice::from_ref(&entry), &[], 4).unwrap();
         let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
         assert_eq!(archive.len(), 1);
         let mut zipped = archive.by_index(0).unwrap();

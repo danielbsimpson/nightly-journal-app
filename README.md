@@ -36,7 +36,7 @@ The Draft lives in memory until you save it. Once saved, the verbatim **Transcri
 - **One-time QR pairing & instant revocation** — pair phones from localhost `/admin` with long-lived revocable `HttpOnly; Secure` cookies (and `Authorization: Bearer` support for future native clients)
 - **Opt-in passphrase encryption at rest** — Argon2id + XChaCha20-Poly1305 with RAM-only key material, slug-free `.enc` files, idle auto-lock, and OS sleep/suspend auto-lock ([ADR-0005](./docs/adr/0005-passphrase-encryption-without-recovery.md))
 - **Plain JSON storage & recoverable deletes** — unencrypted mode uses human-readable `YYYY-MM-DD_slug_ab12cd34.json` files ([ADR-0001](./docs/adr/0001-entry-filename-identity.md)); deleted Entries move to `journals/.trash/`
-- **Portable plaintext export** — export from localhost in JSON, Markdown, ZIP, plain text, or PDF
+- **Portable plaintext export** — export from localhost in JSON, Markdown, ZIP, plain text, or PDF (Entries with their Prompts, plus saved Weekly Reviews; see [docs/export-schema.md](./docs/export-schema.md))
 - **Insights & opt-in Weekly Reviews** — Mood valence trends, frequent Tags, Streaks respecting `DAY_BOUNDARY_HOUR` ([ADR-0002](./docs/adr/0002-journal-day-boundary.md)), and Monday–Sunday model interpretations stored separately from Entries
 
 ---

@@ -605,7 +605,7 @@ async fn exports_match_legacy_python_formats_and_exclude_trash() {
             .contains("nightly-journal-export.json")
     );
     let export_json = response_json(json_resp).await;
-    assert_eq!(export_json["schema_version"], 1);
+    assert_eq!(export_json["schema_version"], 2);
     assert_eq!(export_json["entry_count"], 2);
     let exported_ids: Vec<&str> = export_json["entries"]
         .as_array()
@@ -720,4 +720,155 @@ async fn exports_match_legacy_python_formats_and_exclude_trash() {
     assert_eq!(bad_fmt_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let bad_fmt_body = response_json(bad_fmt_resp).await;
     assert_eq!(bad_fmt_body["error"]["code"], "VALIDATION_ERROR");
+}
+
+#[tokio::test]
+async fn bulk_exports_include_prompts_and_saved_weekly_reviews_but_never_trash() {
+    use std::io::Read;
+
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join(".trash")).unwrap();
+    let weekly_dir = tmp.path().join(".weekly-reviews");
+    fs::create_dir_all(weekly_dir.join(".trash")).unwrap();
+
+    let entry_id = Uuid::parse_str("0000000a-aaaa-4aaa-8aaa-aaaaaaaaaaaa").unwrap();
+    let entry_created = Local
+        .with_ymd_and_hms(2026, 5, 6, 21, 0, 0)
+        .single()
+        .unwrap()
+        .with_timezone(&Utc);
+    let entry_json = json!({
+        "id": entry_id.to_string(),
+        "created_at": entry_created.to_rfc3339(),
+        "edited_at": null,
+        "title": "Prompted Entry",
+        "summary": "Answered the evening prompt.",
+        "raw_transcript": "I am grateful for the quiet morning.",
+        "mood": "grateful",
+        "tags": ["morning", "gratitude", "quiet"],
+        "action_items": [],
+        "audio_duration_seconds": 12.0,
+        "prompt": "What are you grateful for?"
+    });
+    fs::write(
+        tmp.path().join("2026-05-06_prompted-entry_0000000a.json"),
+        serde_json::to_string_pretty(&entry_json).unwrap() + "\n",
+    )
+    .unwrap();
+
+    let review = |id: &str, week_start: &str, week_end: &str, title: &str| {
+        json!({
+            "id": id,
+            "week_start": week_start,
+            "week_end": week_end,
+            "generated_at": "2026-05-11T09:00:00Z",
+            "is_model_interpretation": true,
+            "interpretation_label": "Model interpretation",
+            "title": title,
+            "overview": "A grateful, unhurried week.",
+            "themes": ["gratitude"],
+            "highlights": [],
+            "open_threads": [],
+            "source_entry_ids": [entry_id.to_string()],
+            "source_entry_count": 1,
+            "source_fingerprint": "fixture",
+            "outdated": false,
+            "outdated_at": null
+        })
+    };
+    fs::write(
+        weekly_dir.join("2026-05-04.json"),
+        serde_json::to_string_pretty(&review(
+            "0000000b-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "2026-05-04",
+            "2026-05-10",
+            "Saved Weekly Review",
+        ))
+        .unwrap()
+            + "\n",
+    )
+    .unwrap();
+    fs::write(
+        weekly_dir.join(".trash").join("2026-04-27.json"),
+        serde_json::to_string_pretty(&review(
+            "0000000c-cccc-4ccc-8ccc-cccccccccccc",
+            "2026-04-27",
+            "2026-05-03",
+            "Trashed Weekly Review",
+        ))
+        .unwrap()
+            + "\n",
+    )
+    .unwrap();
+
+    let app = build_app(test_settings(&tmp)).unwrap();
+    let get = |uri: &str| {
+        Request::builder()
+            .uri(uri.to_string())
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    // JSON
+    let export_json =
+        response_json(app.clone().oneshot(get("/export?format=json")).await.unwrap()).await;
+    assert_eq!(export_json["schema_version"], 2);
+    assert_eq!(export_json["entries"][0]["prompt"], "What are you grateful for?");
+    assert_eq!(
+        export_json["entries"][0]["raw_transcript"],
+        "I am grateful for the quiet morning."
+    );
+    assert_eq!(export_json["weekly_review_count"], 1);
+    assert_eq!(export_json["weekly_reviews"][0]["title"], "Saved Weekly Review");
+    assert_eq!(export_json["weekly_reviews"][0]["is_model_interpretation"], true);
+
+    // Markdown
+    let md = String::from_utf8(response_bytes(
+        app.clone().oneshot(get("/export?format=markdown")).await.unwrap(),
+    )
+    .await)
+    .unwrap();
+    assert!(md.contains("## Prompt\n\nWhat are you grateful for?"));
+    assert!(md.contains("## Transcript\n\nI am grateful for the quiet morning."));
+    assert!(md.contains("# Weekly Reviews"));
+    assert!(md.contains("## Saved Weekly Review"));
+    assert!(md.contains("> **Model interpretation**"));
+    assert!(!md.contains("Trashed Weekly Review"));
+
+    // ZIP
+    let zip_bytes =
+        response_bytes(app.clone().oneshot(get("/export?format=zip")).await.unwrap()).await;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).unwrap();
+    let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+    assert_eq!(names.len(), 2, "unexpected ZIP contents: {names:?}");
+    let mut review_md = String::new();
+    archive
+        .by_name("weekly-reviews/2026-05-04_weekly-review.md")
+        .unwrap()
+        .read_to_string(&mut review_md)
+        .unwrap();
+    assert!(review_md.contains("is_model_interpretation: true"));
+    assert!(review_md.contains("# Saved Weekly Review"));
+
+    // Single-Entry text and PDF carry the Prompt without altering the Transcript
+    let txt = String::from_utf8(response_bytes(
+        app.clone()
+            .oneshot(get(&format!("/entries/{entry_id}/export?format=text")))
+            .await
+            .unwrap(),
+    )
+    .await)
+    .unwrap();
+    assert!(txt.contains("Prompt\nWhat are you grateful for?"));
+    assert!(txt.ends_with("Transcript\nI am grateful for the quiet morning.\n"));
+
+    let pdf = response_bytes(
+        app.oneshot(get(&format!("/entries/{entry_id}/export?format=pdf")))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let pdf = String::from_utf8_lossy(&pdf);
+    assert!(pdf.contains("(What are you grateful for?) Tj"));
+    assert!(pdf.contains("(I am grateful for the quiet morning.) Tj"));
 }
