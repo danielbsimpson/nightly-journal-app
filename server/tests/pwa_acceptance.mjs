@@ -152,6 +152,32 @@ class CDPClient {
   }
 }
 
+/**
+ * Browser expression: true when the element with `id` is actually laid out on screen
+ * (computed `display` is not `none` on it or any ancestor). Checks what the Author
+ * sees, not just the DOM `hidden` attribute, which class-level `display` rules can override.
+ */
+function isRenderedExpr(id) {
+  return `(() => {
+    const el = document.getElementById(${JSON.stringify(id)});
+    return Boolean(el) && getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
+  })()`;
+}
+
+/** Browser expression: ids/classes of `[hidden]` elements whose computed display is not `none`. */
+const LEAKED_HIDDEN_ELEMENTS_EXPR = `Array.from(document.querySelectorAll('[hidden]'))
+  .filter((el) => getComputedStyle(el).display !== 'none')
+  .map((el) => el.id || el.className || el.tagName)`;
+
+/** Browser expression: the current values of the Entry Detail edit form inputs. */
+const READ_EDIT_FORM_EXPR = `(() => ({
+  title: document.getElementById('edit-title').value,
+  mood: document.getElementById('edit-mood').value,
+  tags: document.getElementById('edit-tags').value,
+  summary: document.getElementById('edit-summary').value,
+  actionItems: document.getElementById('edit-action-items').value,
+}))()`;
+
 function writeEntryFixture(journalsDir, { createdAt, title, summary, mood, tags, actionItems, transcript }) {
   const id = crypto.randomUUID();
   const shortId = id.slice(0, 8);
@@ -354,9 +380,21 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
       await cdp.eval("document.getElementById('detail-transcript').textContent"),
       "Verbatim late night transcript that must remain immutable."
     );
+    assert.equal(
+      await cdp.eval(isRenderedExpr("detail-edit-form")),
+      false,
+      "Entry edit form must not be rendered in read mode"
+    );
+    assert.deepEqual(await cdp.eval(LEAKED_HIDDEN_ELEMENTS_EXPR), []);
 
     await cdp.eval("document.getElementById('detail-edit-btn').click()");
     await cdp.waitFor("!document.getElementById('detail-edit-form').hidden");
+    assert.equal(await cdp.eval(isRenderedExpr("detail-edit-form")), true);
+    assert.equal(
+      await cdp.eval(isRenderedExpr("detail-read-actions")),
+      false,
+      "Read-mode actions must not be rendered while editing"
+    );
 
     await cdp.eval(`(() => {
       document.getElementById('edit-title').value = 'Renamed Midnight Walk';
@@ -386,7 +424,33 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
     await cdp.waitFor("!document.getElementById('archive-view').hidden");
 
     await cdp.eval(`document.querySelector('[data-entry-id="${entryWork.id}"]').click()`);
-    await cdp.waitFor("!document.getElementById('entry-detail-view').hidden");
+    await cdp.waitFor(
+      "!document.getElementById('entry-detail-view').hidden && document.getElementById('detail-title').textContent === 'Release Deadline Prep'"
+    );
+
+    // Opening another Entry must not carry over the previously edited Entry's values
+    assert.equal(await cdp.eval(isRenderedExpr("detail-edit-form")), false);
+    // (Mood resets to the form's first option rather than the edited Entry's "hopeful".)
+    assert.deepEqual(await cdp.eval(READ_EDIT_FORM_EXPR), {
+      title: "",
+      mood: "grateful",
+      tags: "",
+      summary: "",
+      actionItems: "",
+    });
+
+    await cdp.eval("document.getElementById('detail-edit-btn').click()");
+    await cdp.waitFor(isRenderedExpr("detail-edit-form"));
+    assert.deepEqual(await cdp.eval(READ_EDIT_FORM_EXPR), {
+      title: "Release Deadline Prep",
+      mood: "anxious",
+      tags: "work, release, focus",
+      summary: "Finished the final checklist for the sprint release.",
+      actionItems: "Review deploy logs",
+    });
+    await cdp.eval("document.getElementById('cancel-edit-btn').click()");
+    await cdp.waitFor(isRenderedExpr("detail-read-actions"));
+
     await cdp.eval("document.getElementById('detail-delete-btn').click()");
     await cdp.waitFor("!document.getElementById('delete-confirm-bar').hidden");
     await cdp.eval("document.getElementById('confirm-delete-btn').click()");
@@ -1376,6 +1440,14 @@ test("localhost admin UI generates QR pairing code, PWA handles ?pair= onboardin
     cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
     await cdp.connect();
 
+    // Emulate iPhone 14 mobile viewport (390x844)
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+
     // 1. Open localhost admin UI and generate a one-time QR pairing code
     await cdp.send("Page.navigate", { url: `${baseUrl}/admin` });
     await cdp.waitFor("document.getElementById('status-mdns')?.textContent.includes('nightly-journal.local')");
@@ -1383,12 +1455,22 @@ test("localhost admin UI generates QR pairing code, PWA handles ?pair= onboardin
       await cdp.eval("document.getElementById('ca-mobileconfig-link')?.getAttribute('href')"),
       "/setup/ca.mobileconfig"
     );
+    // Before any pairing code exists, no QR box, countdown, link box, or copy buttons render
+    for (const id of ["qr-panel", "qr-countdown", "qr-pairing-url", "copy-url-btn", "copy-token-btn"]) {
+      assert.equal(
+        await cdp.eval(isRenderedExpr(id)),
+        false,
+        `Admin #${id} must not be rendered before a pairing code is generated`
+      );
+    }
+    assert.deepEqual(await cdp.eval(LEAKED_HIDDEN_ELEMENTS_EXPR), []);
 
     await cdp.eval(`(() => {
       document.getElementById('device-label-input').value = 'Test iPhone';
       document.getElementById('pair-form').requestSubmit();
     })()`);
     await cdp.waitFor("!document.getElementById('qr-panel').hidden && Boolean(document.querySelector('#qr-svg-container svg'))");
+    assert.equal(await cdp.eval(isRenderedExpr("qr-panel")), true);
 
     const pairingUrl = await cdp.eval("document.getElementById('qr-pairing-url').textContent");
     const parsedUrl = new URL(pairingUrl);

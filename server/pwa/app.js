@@ -1814,9 +1814,16 @@ async function submitDraftForm(event) {
   }
 }
 
+// Clear edit inputs so one Entry's derived fields can never carry over into another
+// Entry's edit form; enterEditMode() repopulates them from the active Entry.
+function clearEditForm() {
+  els.detailEditForm.reset();
+}
+
 function renderEntryDetail(entry) {
   state.activeEntry = entry;
   state.editing = false;
+  clearEditForm();
 
   els.archiveView.hidden = true;
   els.detailView.hidden = false;
@@ -1876,6 +1883,7 @@ async function openEntryDetail(entryId) {
 function closeEntryDetail() {
   state.activeEntry = null;
   state.editing = false;
+  clearEditForm();
   els.detailView.hidden = true;
   els.archiveView.hidden = false;
 }

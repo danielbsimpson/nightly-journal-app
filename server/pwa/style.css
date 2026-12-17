@@ -19,6 +19,12 @@
   box-sizing: border-box;
 }
 
+/* The HTML `hidden` attribute must always win over class-level display rules
+   (flex/grid/inline-flex), or hidden panels such as the Entry edit form leak. */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -141,10 +147,6 @@ textarea {
   border-radius: 12px;
   background: rgb(230 131 121 / 14%);
   border: 1px solid rgb(230 131 121 / 42%);
-}
-
-.offline-banner[hidden] {
-  display: none;
 }
 
 .offline-banner-copy strong {
@@ -453,10 +455,6 @@ textarea {
   border-radius: 12px;
   background: rgb(230 131 121 / 14%);
   border: 1px solid rgb(230 131 121 / 42%);
-}
-
-.confirm-bar[hidden] {
-  display: none;
 }
 
 .confirm-bar-actions {
@@ -1082,10 +1080,6 @@ textarea {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-}
-
-.auth-gate[hidden] {
-  display: none;
 }
 
 .auth-gate-card {
