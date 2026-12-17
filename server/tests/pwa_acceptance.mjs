@@ -1068,7 +1068,7 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
     title: "Tense Sprint",
     summary: "Felt stretched thin before the weekend.",
     mood: "anxious",
-    tags: ["walk", "work", "focus"],
+    tags: ["walk", "work", "focus", "deadline", "coffee"],
     actionItems: [],
     transcript: "One two three.",
   });
@@ -1078,7 +1078,7 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
     title: "Quiet Evening Walk",
     summary: "Slow walk around the neighborhood.",
     mood: "reflective",
-    tags: ["walk", "night", "calm"],
+    tags: ["walk", "night", "calm", "errands", "inbox"],
     actionItems: [],
     transcript: "Four five six seven.",
   });
@@ -1149,6 +1149,24 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
 
     await cdp.send("Page.navigate", { url: `${baseUrl}/` });
     await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+
+    // 0. Entry card Mood pills align with the first line of a multi-line Title, not its middle
+    const pillAlignment = await cdp.eval(`(() => {
+      const card = document.querySelector('.entry-card');
+      const title = card.querySelector('.entry-card-title');
+      const originalTitle = title.textContent;
+      title.textContent = 'A much longer evening Title that has to wrap across several lines on a phone';
+      const titleRect = title.getBoundingClientRect();
+      const pillRect = card.querySelector('.mood-pill').getBoundingClientRect();
+      const lineHeight = parseFloat(getComputedStyle(title).lineHeight) || 20;
+      title.textContent = originalTitle;
+      return { titleLines: Math.round(titleRect.height / lineHeight), topGap: pillRect.top - titleRect.top, pillHeight: pillRect.height };
+    })()`);
+    assert.ok(pillAlignment.titleLines >= 2, `Expected a wrapped Title, got ${pillAlignment.titleLines} line(s)`);
+    assert.ok(
+      pillAlignment.topGap >= -2 && pillAlignment.topGap <= 4,
+      `Mood pill should align with the Title's first line (offset ${pillAlignment.topGap}px)`
+    );
 
     // 1. Switch to Insights tab
     await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
@@ -1234,22 +1252,42 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
       ["Tense Sprint", "Quiet Evening Walk", "Post Midnight Gratitude"]
     );
 
-    // 4. Verify Tag counts ordered by frequency desc, then alphabetically
-    const tagCounts = await cdp.eval(`
-      Array.from(document.querySelectorAll('.frequent-tag-button')).map(btn => ({
-        tag: btn.dataset.tag,
-        count: Number(btn.dataset.count),
-        label: btn.querySelector('.frequent-tag-count').textContent,
-      }))
-    `);
-    assert.deepEqual(tagCounts, [
+    // 4. Verify Tag counts ordered by frequency desc, then alphabetically. A large Tag
+    // vocabulary is capped to the top 8 so Weekly Reviews stay reachable, with a toggle.
+    const VISIBLE_TAG_COUNTS_EXPR = `
+      Array.from(document.querySelectorAll('.frequent-tag-button'))
+        .filter(btn => btn.getClientRects().length > 0)
+        .map(btn => ({
+          tag: btn.dataset.tag,
+          count: Number(btn.dataset.count),
+          label: btn.querySelector('.frequent-tag-count').textContent,
+        }))
+    `;
+    const allTagCounts = [
       { tag: "walk", count: 3, label: "3 entries" },
       { tag: "night", count: 2, label: "2 entries" },
       { tag: "calm", count: 1, label: "1 entry" },
+      { tag: "coffee", count: 1, label: "1 entry" },
+      { tag: "deadline", count: 1, label: "1 entry" },
+      { tag: "errands", count: 1, label: "1 entry" },
       { tag: "focus", count: 1, label: "1 entry" },
+      { tag: "inbox", count: 1, label: "1 entry" },
       { tag: "rest", count: 1, label: "1 entry" },
       { tag: "work", count: 1, label: "1 entry" },
-    ]);
+    ];
+    assert.deepEqual(await cdp.eval(VISIBLE_TAG_COUNTS_EXPR), allTagCounts.slice(0, 8));
+    const tagToggle = () => cdp.eval(`(() => {
+      const btn = document.getElementById('insights-tags-toggle');
+      return btn && btn.getClientRects().length > 0
+        ? { text: btn.textContent.trim(), expanded: btn.getAttribute('aria-expanded') }
+        : null;
+    })()`);
+    assert.deepEqual(await tagToggle(), { text: "Show all 10 Tags", expanded: "false" });
+    await cdp.eval("document.getElementById('insights-tags-toggle').click()");
+    assert.deepEqual(await cdp.eval(VISIBLE_TAG_COUNTS_EXPR), allTagCounts);
+    assert.deepEqual(await tagToggle(), { text: "Show fewer", expanded: "true" });
+    await cdp.eval("document.getElementById('insights-tags-toggle').click()");
+    assert.deepEqual(await cdp.eval(VISIBLE_TAG_COUNTS_EXPR), allTagCounts.slice(0, 8));
 
     // 5. Tapping a Tag count filters the Entries tab by that tag
     await cdp.eval("document.querySelector('.frequent-tag-button[data-tag=\"night\"]').click()");
@@ -1311,6 +1349,24 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
       `Axis labels (${desktopChart.axisFontPx}px) must not outgrow card headings (${desktopChart.headingFontPx}px)`
     );
     assert.ok(desktopChart.minHitPx >= 32);
+
+    // 8. Desktop: the fixed bottom tab bar's tabs sit inside the 720px content column
+    // (its background may span the viewport, but the tabs must not spread past the header).
+    const tabBarGeometry = await cdp.eval(`(() => {
+      const header = document.querySelector('.app-header').getBoundingClientRect();
+      const tabs = Array.from(document.querySelectorAll('.bottom-tab-bar .tab-btn')).map(b => b.getBoundingClientRect());
+      return {
+        headerLeft: header.left,
+        headerRight: header.right,
+        tabsLeft: Math.min(...tabs.map(r => r.left)),
+        tabsRight: Math.max(...tabs.map(r => r.right)),
+      };
+    })()`);
+    assert.ok(
+      Math.abs(tabBarGeometry.tabsLeft - tabBarGeometry.headerLeft) <= 1 &&
+        Math.abs(tabBarGeometry.tabsRight - tabBarGeometry.headerRight) <= 1,
+      `Desktop tabs span ${tabBarGeometry.tabsLeft}–${tabBarGeometry.tabsRight}px but the content column is ${tabBarGeometry.headerLeft}–${tabBarGeometry.headerRight}px`
+    );
   } finally {
     if (cdp) cdp.close();
     if (chromeProc) chromeProc.kill();
@@ -1443,6 +1499,22 @@ test("iOS PWA mobile acceptance: Settings manual server URL override persists wi
     assert.equal(initialSettings.activeUrl, baseUrlA);
     assert.equal(initialSettings.caHref, "/setup/ca.mobileconfig");
     assert.deepEqual(initialSettings.localStorageKeys, []);
+
+    // Sidecar status uses the shared Title Case vocabulary and semantic status styling
+    // (no sidecars run in this test, so the laptop server reports itself degraded).
+    await cdp.waitFor("document.getElementById('health-overall').textContent !== '—'");
+    const healthStatus = await cdp.eval(`(() => {
+      const ink = getComputedStyle(document.body).color;
+      return ['health-overall', 'health-transcription', 'health-processing'].map((id) => {
+        const el = document.getElementById(id);
+        return { text: el.textContent, status: el.dataset.status, styled: getComputedStyle(el).color !== ink };
+      });
+    })()`);
+    assert.deepEqual(healthStatus, [
+      { text: "Degraded", status: "degraded", styled: true },
+      { text: "Unavailable", status: "unavailable", styled: true },
+      { text: "Unavailable", status: "unavailable", styled: true },
+    ]);
 
     // Reject invalid URL scheme
     await cdp.eval(`(() => {
@@ -1809,12 +1881,63 @@ test("localhost admin UI generates QR pairing code, PWA handles ?pair= onboardin
     }
     assert.deepEqual(await cdp.eval(LEAKED_HIDDEN_ELEMENTS_EXPR), []);
 
+    // Sidecar status matches the PWA Settings vocabulary and semantic status styling
+    await cdp.waitFor("document.getElementById('status-transcription').textContent !== '—'");
+    const adminStatus = await cdp.eval(`(() => {
+      const text = getComputedStyle(document.body).color;
+      return {
+        sidecars: ['status-transcription', 'status-processing'].map((id) => {
+          const el = document.getElementById(id);
+          return { text: el.textContent, status: el.dataset.status, styled: getComputedStyle(el).color !== text };
+        }),
+        overall: document.getElementById('overall-label').textContent,
+        overallStatus: document.getElementById('overall-label').dataset.status,
+        mentionsAdr: /ADR-\\d/.test(document.documentElement.textContent),
+      };
+    })()`);
+    assert.deepEqual(adminStatus.sidecars, [
+      { text: "Unavailable", status: "unavailable", styled: true },
+      { text: "Unavailable", status: "unavailable", styled: true },
+    ]);
+    assert.equal(adminStatus.overall, "Degraded (sidecars unavailable)");
+    assert.equal(adminStatus.overallStatus, "degraded");
+    assert.equal(adminStatus.mentionsAdr, false, "Author-facing Admin copy must not reference internal ADRs");
+
+    // The Admin UI shares the PWA's warm-amber accent and circular serif-italic "n" wordmark
+    const adminBrand = await cdp.eval(`(() => {
+      const mark = getComputedStyle(document.querySelector('.brand-mark'));
+      return {
+        accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
+        primaryButton: getComputedStyle(document.getElementById('generate-qr-btn')).backgroundColor,
+        markRadius: mark.borderRadius,
+        markFontStyle: mark.fontStyle,
+        markSerif: /Georgia/.test(mark.fontFamily),
+      };
+    })()`);
+    assert.deepEqual(adminBrand, {
+      accent: "#d9a687",
+      primaryButton: "rgb(217, 166, 135)",
+      markRadius: "50%",
+      markFontStyle: "italic",
+      markSerif: true,
+    });
+
     await cdp.eval(`(() => {
       document.getElementById('device-label-input').value = 'Test iPhone';
       document.getElementById('pair-form').requestSubmit();
     })()`);
     await cdp.waitFor("!document.getElementById('qr-panel').hidden && Boolean(document.querySelector('#qr-svg-container svg'))");
     assert.equal(await cdp.eval(isRenderedExpr("qr-panel")), true);
+    // On a narrow viewport the stacked QR box centres within the panel
+    const qrCentering = await cdp.eval(`(() => {
+      const panel = document.getElementById('qr-panel').getBoundingClientRect();
+      const box = document.getElementById('qr-svg-container').getBoundingClientRect();
+      return { panelCenter: panel.left + panel.width / 2, boxCenter: box.left + box.width / 2 };
+    })()`);
+    assert.ok(
+      Math.abs(qrCentering.panelCenter - qrCentering.boxCenter) <= 1,
+      `QR box centre ${qrCentering.boxCenter}px is off the panel centre ${qrCentering.panelCenter}px`
+    );
 
     const pairingUrl = await cdp.eval("document.getElementById('qr-pairing-url').textContent");
     const parsedUrl = new URL(pairingUrl);
@@ -1941,6 +2064,15 @@ test("opt-in passphrase encryption, slug-free .enc migration, mobile PWA unlock/
     // 1. Open localhost /admin, enable opt-in passphrase encryption & migrate
     await cdp.send("Page.navigate", { url: `${baseUrl}/admin` });
     await cdp.waitFor("!document.getElementById('vault-enable-panel').hidden");
+    // On a narrow viewport every encryption form field spans the same width
+    const enableFieldWidths = await cdp.eval(`
+      ['enable-passphrase-input', 'enable-passphrase-confirm-input', 'enable-idle-lock-input']
+        .map((id) => Math.round(document.getElementById(id).getBoundingClientRect().width))
+    `);
+    assert.ok(
+      Math.max(...enableFieldWidths) - Math.min(...enableFieldWidths) <= 1,
+      `Encryption fields have uneven widths: ${enableFieldWidths.join(", ")}px`
+    );
 
     await cdp.eval(`(() => {
       document.getElementById('enable-passphrase-input').value = ${JSON.stringify(passphrase)};
@@ -1951,6 +2083,11 @@ test("opt-in passphrase encryption, slug-free .enc migration, mobile PWA unlock/
 
     await cdp.waitFor("!document.getElementById('vault-unlocked-panel').hidden");
     await cdp.waitFor("document.querySelectorAll('.export-entry-row').length === 1");
+    assert.match(
+      await cdp.eval("document.querySelector('.export-entry-row .device-meta').textContent"),
+      / · Grateful$/,
+      "Single-Entry export rows show Title Case Moods, matching the PWA Mood pills"
+    );
 
     // Verify atomic migration on disk: no leftover plaintext Entry JSON, slug-free .enc exists
     const diskFiles = fs.readdirSync(journalsDir);

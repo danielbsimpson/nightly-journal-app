@@ -194,6 +194,7 @@ const els = {
   insightsMoodChart: document.getElementById("insights-mood-chart"),
   insightsTagsSection: document.getElementById("insights-tags-section"),
   insightsTagsList: document.getElementById("insights-tags-list"),
+  insightsTagsToggle: document.getElementById("insights-tags-toggle"),
 
   weeklyReviewsToggle: document.getElementById("weekly-reviews-toggle"),
   weeklyReviewsToolbar: document.getElementById("weekly-reviews-toolbar"),
@@ -1065,6 +1066,27 @@ if (typeof ResizeObserver !== "undefined") {
   }).observe(els.insightsMoodChart);
 }
 
+// Tag Counts shows only the most frequent Tags by default, so a large Tag vocabulary
+// doesn't push Weekly Reviews far below the fold.
+const TAG_COUNTS_COLLAPSED_LIMIT = 8;
+let tagCountsExpanded = false;
+
+function applyTagCountsCollapse() {
+  const items = Array.from(els.insightsTagsList.children);
+  const collapsible = items.length > TAG_COUNTS_COLLAPSED_LIMIT;
+  items.forEach((li, index) => {
+    li.hidden = collapsible && !tagCountsExpanded && index >= TAG_COUNTS_COLLAPSED_LIMIT;
+  });
+  els.insightsTagsToggle.hidden = !collapsible;
+  els.insightsTagsToggle.setAttribute("aria-expanded", String(collapsible && tagCountsExpanded));
+  els.insightsTagsToggle.textContent = tagCountsExpanded ? "Show fewer" : `Show all ${items.length} Tags`;
+}
+
+els.insightsTagsToggle.addEventListener("click", () => {
+  tagCountsExpanded = !tagCountsExpanded;
+  applyTagCountsCollapse();
+});
+
 function renderFrequentTags(tags) {
   const maxCount = Math.max(1, ...tags.map((item) => item.count));
   const fragment = document.createDocumentFragment();
@@ -1108,6 +1130,7 @@ function renderFrequentTags(tags) {
   }
 
   els.insightsTagsList.replaceChildren(fragment);
+  applyTagCountsCollapse();
 }
 
 function renderInsights(data) {
@@ -1529,23 +1552,35 @@ async function deleteWeeklyReview(weekStart) {
   }
 }
 
+// Sidecar status vocabulary shared with the Laptop Admin UI: "Ready", "Degraded",
+// "Unavailable" (a sidecar is down) and "Offline" (the laptop server is unreachable).
+// `data-status` drives the semantic colour.
+const STATUS_LABELS = {
+  ready: "Ready",
+  degraded: "Degraded",
+  unavailable: "Unavailable",
+  offline: "Offline",
+};
+
+function setStatus(el, status) {
+  const key = STATUS_LABELS[status] ? status : "degraded";
+  el.dataset.status = key;
+  el.textContent = STATUS_LABELS[key];
+}
+
 async function loadHealth() {
   try {
     const health = await apiFetch("/health");
     state.health = health;
-    els.healthOverall.textContent = health.status;
-    els.healthTranscription.textContent = health.transcription?.ready
-      ? "Ready"
-      : "Unavailable";
-    els.healthProcessing.textContent = health.processing?.ready
-      ? "Ready"
-      : "Unavailable";
+    setStatus(els.healthOverall, health.status);
+    setStatus(els.healthTranscription, health.transcription?.ready ? "ready" : "unavailable");
+    setStatus(els.healthProcessing, health.processing?.ready ? "ready" : "unavailable");
     updateRecordReadiness();
   } catch {
     state.health = null;
-    els.healthOverall.textContent = "Offline";
-    els.healthTranscription.textContent = "Offline";
-    els.healthProcessing.textContent = "Offline";
+    for (const el of [els.healthOverall, els.healthTranscription, els.healthProcessing]) {
+      setStatus(el, "offline");
+    }
     updateRecordReadiness();
   }
 }

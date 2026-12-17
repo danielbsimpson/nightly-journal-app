@@ -5,18 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Nightly Journal — Laptop Admin</title>
     <style>
+      /* Palette shared with the PWA (server/pwa/style.css) for one visual identity. */
       :root {
-        --bg: #0f141b;
-        --surface: #171f29;
-        --surface-alt: #1e2835;
-        --border: #2a3646;
-        --text: #edf2f7;
-        --muted: #9aa7b8;
-        --accent: #6aa9ff;
-        --accent-strong: #3d8bff;
-        --ok: #3ddc97;
-        --warn: #f5b942;
-        --danger: #ff6b6b;
+        color-scheme: dark;
+        --bg: #111820;
+        --surface: #19222b;
+        --surface-alt: #202b35;
+        --border: rgb(236 229 218 / 12%);
+        --text: #f3eee8;
+        --muted: #a4a9ae;
+        --accent: #d9a687;
+        --accent-bright: #efbd9d;
+        --success: #98c9a5;
+        --warning: #e5c27a;
+        --danger: #e68379;
         --radius: 12px;
       }
       * { box-sizing: border-box; }
@@ -25,7 +27,7 @@
       [hidden] { display: none !important; }
       body {
         margin: 0;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
         background: var(--bg);
         color: var(--text);
         line-height: 1.5;
@@ -48,16 +50,20 @@
         align-items: center;
         gap: 12px;
       }
+      /* Circular serif-italic "n", matching the PWA's .wordmark-mark. */
       .brand-mark {
+        flex-shrink: 0;
         width: 34px;
         height: 34px;
-        border-radius: 9px;
-        background: linear-gradient(135deg, #3d8bff, #6aa9ff);
-        color: #09111d;
-        font-weight: 700;
+        border-radius: 50%;
+        border: 1px solid rgb(217 166 135 / 45%);
+        color: var(--accent-bright);
         display: grid;
         place-items: center;
-        font-size: 18px;
+        font-family: Georgia, serif;
+        font-style: italic;
+        font-size: 21px;
+        font-weight: 400;
       }
       h1 {
         margin: 0;
@@ -87,8 +93,8 @@
         border-radius: 50%;
         background: var(--muted);
       }
-      .dot.ok { background: var(--ok); }
-      .dot.warn { background: var(--warn); }
+      .dot.ok { background: var(--success); }
+      .dot.warn { background: var(--warning); }
       .dot.err { background: var(--danger); }
       .grid {
         display: grid;
@@ -135,6 +141,10 @@
         font-weight: 600;
         word-break: break-word;
       }
+      /* Semantic sidecar status colours (shared vocabulary with the PWA Settings tab). */
+      [data-status="ready"] { color: var(--success); }
+      [data-status="degraded"] { color: var(--warning); }
+      [data-status="unavailable"], [data-status="offline"] { color: var(--danger); }
       .row {
         display: flex;
         gap: 10px;
@@ -146,6 +156,13 @@
         flex-direction: column;
         gap: 6px;
         flex: 1 1 220px;
+      }
+      .field-compact { flex: 0 1 160px; }
+      .field-compact-wide { flex-basis: 220px; }
+      /* Narrow viewports: stack form fields at one consistent full width. */
+      @media (max-width: 640px) {
+        .row > .field,
+        .row > .field-compact { flex: 1 1 100%; }
       }
       label {
         font-size: 13px;
@@ -177,8 +194,8 @@
         border: 1px solid transparent;
       }
       .btn-primary {
-        background: var(--accent-strong);
-        color: #ffffff;
+        background: var(--accent);
+        color: var(--bg);
       }
       .btn-primary:hover { filter: brightness(1.08); }
       .btn-secondary {
@@ -188,14 +205,14 @@
       }
       .btn-secondary:hover { border-color: var(--accent); }
       .btn-danger {
-        background: rgba(255, 107, 107, 0.14);
-        border-color: rgba(255, 107, 107, 0.45);
-        color: #ff9494;
+        background: rgb(230 131 121 / 14%);
+        border-color: rgb(230 131 121 / 42%);
+        color: var(--danger);
         padding: 7px 12px;
         font-size: 13px;
       }
       .btn-danger:hover {
-        background: rgba(255, 107, 107, 0.24);
+        background: rgb(230 131 121 / 24%);
       }
       .qr-panel {
         margin-top: 18px;
@@ -208,6 +225,7 @@
       }
       @media (max-width: 640px) {
         .qr-panel { grid-template-columns: 1fr; }
+        .qr-box { justify-self: center; }
       }
       .qr-box {
         background: #ffffff;
@@ -235,7 +253,7 @@
       }
       .countdown {
         font-size: 13px;
-        color: var(--warn);
+        color: var(--warning);
         font-weight: 600;
         margin: 0 0 10px;
       }
@@ -244,27 +262,27 @@
         padding: 10px 12px;
         border-radius: 8px;
         font-size: 13px;
-        background: rgba(255, 107, 107, 0.12);
-        border: 1px solid rgba(255, 107, 107, 0.4);
-        color: #ffb3b3;
+        background: rgb(230 131 121 / 14%);
+        border: 1px solid rgb(230 131 121 / 42%);
+        color: var(--danger);
       }
       .notice {
         margin-top: 12px;
         padding: 10px 12px;
         border-radius: 8px;
         font-size: 13px;
-        background: rgba(61, 220, 151, 0.12);
-        border: 1px solid rgba(61, 220, 151, 0.4);
-        color: #9bf2ca;
+        background: rgb(152 201 165 / 12%);
+        border: 1px solid rgb(152 201 165 / 40%);
+        color: var(--success);
       }
       .warning-box {
         margin: 0 0 14px;
         padding: 10px 12px;
         border-radius: 8px;
         font-size: 13px;
-        background: rgba(245, 185, 66, 0.12);
-        border: 1px solid rgba(245, 185, 66, 0.4);
-        color: #fad78c;
+        background: rgb(229 194 122 / 12%);
+        border: 1px solid rgb(229 194 122 / 40%);
+        color: var(--warning);
       }
       .export-actions {
         display: flex;
@@ -423,7 +441,7 @@
 
           <div id="vault-enable-panel" hidden>
             <p class="warning-box">
-              <strong>Non-recoverable passphrase (ADR-0005):</strong> There is no recovery key or password reset. If you forget your passphrase, encrypted Entries cannot be recovered. Enabling encryption atomically migrates all existing Entries to slug-free <code>YYYY-MM-DD_&lt;id&gt;.enc</code> files.
+              <strong>Non-recoverable passphrase:</strong> There is no recovery key or password reset. If you forget your passphrase, encrypted Entries cannot be recovered. Enabling encryption atomically migrates all existing Entries to slug-free <code>YYYY-MM-DD_&lt;id&gt;.enc</code> files.
             </p>
             <form id="enable-encryption-form" class="row">
               <div class="field">
@@ -446,7 +464,7 @@
                   required
                 >
               </div>
-              <div class="field" style="flex: 0 1 160px;">
+              <div class="field field-compact">
                 <label for="enable-idle-lock-input">Idle auto-lock (sec)</label>
                 <input
                   id="enable-idle-lock-input"
@@ -487,7 +505,7 @@
               </button>
             </div>
             <form id="idle-lock-form" class="row">
-              <div class="field" style="flex: 0 1 220px;">
+              <div class="field field-compact field-compact-wide">
                 <label for="idle-lock-secs-input">Idle auto-lock timeout (seconds)</label>
                 <input
                   id="idle-lock-secs-input"
@@ -602,26 +620,53 @@
         return data;
       }
 
+      // Sidecar status vocabulary shared with the PWA Settings tab: "Ready", "Degraded",
+      // "Unavailable" (a sidecar is down) and "Offline" (the server is unreachable).
+      // `data-status` drives the semantic colour.
+      const STATUS_LABELS = {
+        ready: "Ready",
+        degraded: "Degraded",
+        unavailable: "Unavailable",
+        offline: "Offline",
+      };
+
+      function setStatus(el, status, detail = "") {
+        const key = STATUS_LABELS[status] ? status : "degraded";
+        el.dataset.status = key;
+        el.textContent = `${STATUS_LABELS[key]}${detail}`;
+      }
+
+      // Title Case Moods, matching the PWA Mood pills.
+      function formatMood(mood) {
+        return String(mood || "").replace(/\b\w/g, (ch) => ch.toUpperCase());
+      }
+
       async function loadStatus() {
         try {
           const data = await fetchJson("/admin/api/status");
           const scheme = data.tls_enabled ? "https" : "http";
           els.statusMdns.textContent = `${scheme}://${data.mdns_hostname}:${data.port}`;
           els.statusTls.textContent = data.tls_enabled ? "Enabled (Local Root CA)" : "Disabled (HTTP)";
-          els.statusTranscription.textContent = data.health.transcription.ready
-            ? `Ready (${data.health.transcription.device || "auto"})`
-            : "Offline";
-          els.statusProcessing.textContent = data.health.processing.ready ? "Ready" : "Offline";
+          setStatus(
+            els.statusTranscription,
+            data.health.transcription.ready ? "ready" : "unavailable",
+            data.health.transcription.ready ? ` (${data.health.transcription.device || "auto"})` : ""
+          );
+          setStatus(els.statusProcessing, data.health.processing.ready ? "ready" : "unavailable");
 
           const ready = data.health.status === "ready";
           els.overallDot.className = `dot ${ready ? "ok" : "warn"}`;
-          els.overallLabel.textContent = ready ? "All sidecars ready" : "Degraded (sidecars offline)";
+          els.overallLabel.dataset.status = ready ? "ready" : "degraded";
+          els.overallLabel.textContent = ready ? "All sidecars ready" : "Degraded (sidecars unavailable)";
           if (data.vault) {
             renderVaultState(data.vault);
           }
         } catch (err) {
           els.overallDot.className = "dot err";
+          els.overallLabel.dataset.status = "offline";
           els.overallLabel.textContent = "Server error";
+          setStatus(els.statusTranscription, "offline");
+          setStatus(els.statusProcessing, "offline");
         }
       }
 
@@ -686,7 +731,7 @@
             label.textContent = entry.title;
             const meta = document.createElement("div");
             meta.className = "device-meta";
-            meta.textContent = `${entry.journal_day} · ${entry.mood}`;
+            meta.textContent = `${entry.journal_day} · ${formatMood(entry.mood)}`;
             info.append(label, meta);
 
             const links = document.createElement("div");

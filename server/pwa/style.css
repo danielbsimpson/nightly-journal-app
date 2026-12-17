@@ -11,8 +11,10 @@
   --accent: #d9a687;
   --accent-bright: #efbd9d;
   --success: #98c9a5;
+  --warning: #e5c27a;
   --danger: #e68379;
   --tab-bar-height: 64px;
+  --content-max-width: 720px;
 }
 
 * {
@@ -60,7 +62,7 @@ textarea {
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
-  max-width: 720px;
+  max-width: var(--content-max-width);
   margin: 0 auto;
   padding-top: env(safe-area-inset-top);
   padding-left: env(safe-area-inset-left);
@@ -278,17 +280,26 @@ textarea {
   background: var(--surface-raised);
 }
 
+/* Top-aligned so the Mood pill sits beside the first line of a wrapped Title. */
 .entry-card-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
 }
 
 .entry-card-title {
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.entry-card-top .mood-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .mood-pill {
@@ -593,6 +604,20 @@ textarea {
   font-weight: 600;
 }
 
+/* Semantic sidecar status colours (shared vocabulary with the Laptop Admin UI). */
+[data-status="ready"] {
+  color: var(--success);
+}
+
+[data-status="degraded"] {
+  color: var(--warning);
+}
+
+[data-status="unavailable"],
+[data-status="offline"] {
+  color: var(--danger);
+}
+
 /* Record Tab & Draft Review */
 .card-header-row {
   display: flex;
@@ -887,6 +912,10 @@ textarea {
   background: var(--accent);
 }
 
+.tag-counts-toggle {
+  margin-top: 6px;
+}
+
 .frequent-tag-count {
   font-size: 12px;
   color: var(--muted);
@@ -904,6 +933,10 @@ textarea {
   grid-template-columns: repeat(4, 1fr);
   min-height: calc(var(--tab-bar-height) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
+  /* The blurred background spans the viewport, but the tab grid lines up with the
+     .app-shell content column (which keeps its safe-area inset inside the max width). */
+  padding-left: calc(max(0px, (100% - var(--content-max-width)) / 2) + env(safe-area-inset-left));
+  padding-right: calc(max(0px, (100% - var(--content-max-width)) / 2) + env(safe-area-inset-right));
   background: rgb(17 24 32 / 94%);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
