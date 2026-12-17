@@ -71,6 +71,10 @@ const state = {
     locked: false,
     idleLockSecs: 900,
   },
+  // Bumped by every explicit lock/unlock so an older /vault/status response can't undo it.
+  vaultTransitionCount: 0,
+  // Mood chart points kept for resize redraws (include Entry titles; cleared on lock).
+  moodChart: { points: [], renderedWidth: 0 },
 };
 
 const els = {
@@ -348,6 +352,7 @@ function clearSensitiveInMemoryState() {
   state.editing = false;
   state.draftSession = null;
   state.weeklyReviews.reviews = [];
+  clearMoodChart();
   if (els.entriesList) els.entriesList.textContent = "";
   if (els.weeklyReviewsList) els.weeklyReviewsList.textContent = "";
 }
@@ -455,9 +460,19 @@ function hideVaultGate() {
   renderVaultSettingsCard();
 }
 
+// Marks an explicit lock/unlock so in-flight status checks from before it are ignored.
+function beginVaultTransition() {
+  state.vaultTransitionCount += 1;
+}
+
 async function checkVaultStatus() {
+  const transitionAtRequest = state.vaultTransitionCount;
   try {
     const status = await apiFetch("/vault/status", { skipVaultGate: true });
+    if (transitionAtRequest !== state.vaultTransitionCount) {
+      // The Author locked or unlocked while this check was in flight; that action wins.
+      return !(state.vault.enabled && state.vault.locked);
+    }
     state.vault = {
       enabled: Boolean(status?.enabled),
       locked: Boolean(status?.locked),
@@ -481,6 +496,7 @@ async function submitVaultUnlock(rawPassphrase) {
     return false;
   }
 
+  beginVaultTransition();
   if (els.vaultUnlockSubmitBtn) els.vaultUnlockSubmitBtn.disabled = true;
   if (els.vaultGateError) els.vaultGateError.hidden = true;
   if (els.vaultGateStatus) {
@@ -517,6 +533,7 @@ async function submitVaultUnlock(rawPassphrase) {
 async function lockJournalFromPwa() {
   if (els.vaultSettingsError) els.vaultSettingsError.hidden = true;
   if (els.pwaLockJournalBtn) els.pwaLockJournalBtn.disabled = true;
+  beginVaultTransition();
   try {
     await apiFetch("/vault/lock", {
       method: "POST",
@@ -840,18 +857,57 @@ function formatJournalDayShort(isoDate) {
   return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+// The chart is drawn in real CSS pixels at its container's width (re-rendered on resize)
+// rather than stretching a fixed viewBox, so height, dots and labels keep the same size on
+// phones and desktops.
+const MOOD_CHART_HEIGHT = 190;
+const MOOD_CHART_MIN_WIDTH = 280;
+const MOOD_CHART_AXIS_LABEL_X = 28; // right edge of the "+1 / 0 / −1" labels
+const MOOD_CHART_LABEL_GAP = 14; // clear space between those labels and the leftmost dot
+const MOOD_CHART_DOT_RADIUS = 6;
+const MOOD_CHART_HIT_RADIUS = 22; // 44px touch target around each dot
+
+function moodChartWidth() {
+  return Math.max(MOOD_CHART_MIN_WIDTH, Math.round(els.insightsMoodChart.clientWidth) || 360);
+}
+
+// Drops the rendered chart and the points kept for resize redraws (they include Entry titles).
+function clearMoodChart() {
+  state.moodChart.points = [];
+  if (els.insightsMoodChart) els.insightsMoodChart.replaceChildren();
+}
+
+// Hit radius for each point: the full 44px target, shrunk to half the distance to the nearest
+// point on the same Valence row so a later point's target never covers an earlier dot.
+function moodChartHitRadii(coordinates) {
+  return coordinates.map(({ x, y }, index) => {
+    let nearest = Infinity;
+    coordinates.forEach((other, otherIndex) => {
+      if (otherIndex !== index && other.y === y) nearest = Math.min(nearest, Math.abs(other.x - x));
+    });
+    return Math.max(MOOD_CHART_DOT_RADIUS, Math.min(MOOD_CHART_HIT_RADIUS, nearest / 2));
+  });
+}
+
 function renderMoodChart(points) {
   const svgNs = "http://www.w3.org/2000/svg";
-  const width = 360;
-  const height = 190;
-  const plotLeft = 36;
-  const plotRight = 344;
+  const width = moodChartWidth();
+  state.moodChart = { points, renderedWidth: width };
+  const focusedEntryId = els.insightsMoodChart.contains(document.activeElement)
+    ? document.activeElement.dataset.entryId
+    : null;
+  const height = MOOD_CHART_HEIGHT;
+  // Keep the leftmost dot clear of the axis labels and every hit area inside the SVG.
+  const plotLeft = MOOD_CHART_AXIS_LABEL_X + MOOD_CHART_LABEL_GAP + MOOD_CHART_DOT_RADIUS;
+  const plotRight = width - MOOD_CHART_HIT_RADIUS;
   const yByValence = { 1: 26, 0: 88, "-1": 150 };
 
   const svg = document.createElementNS(svgNs, "svg");
   svg.setAttribute("class", "mood-chart-svg");
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("role", "img");
+  // A labelled group (not "img", whose children are presentational) so the point buttons stay
+  // reachable by assistive technology.
+  svg.setAttribute("role", "group");
   svg.setAttribute(
     "aria-label",
     `Mood over time across ${points.length} ${points.length === 1 ? "Entry" : "Entries"} on the fixed Valence scale`
@@ -874,7 +930,7 @@ function renderMoodChart(points) {
 
     const text = document.createElementNS(svgNs, "text");
     text.setAttribute("class", "mood-chart-axis-label");
-    text.setAttribute("x", String(plotLeft - 8));
+    text.setAttribute("x", String(MOOD_CHART_AXIS_LABEL_X));
     text.setAttribute("y", String(y + 4));
     text.setAttribute("text-anchor", "end");
     text.textContent = formatValenceLabel(valence);
@@ -947,42 +1003,66 @@ function renderMoodChart(points) {
     svg.appendChild(text);
   }
 
-  for (const { x, y, point } of coordinates) {
-    const circle = document.createElementNS(svgNs, "circle");
-    circle.setAttribute("class", "mood-chart-point");
-    circle.setAttribute("cx", x.toFixed(1));
-    circle.setAttribute("cy", y.toFixed(1));
-    circle.setAttribute("r", "6");
-    circle.setAttribute("tabindex", "0");
-    circle.setAttribute("role", "button");
-    circle.dataset.entryId = point.entry_id;
-    circle.dataset.mood = point.mood;
-    circle.dataset.valence = String(point.valence);
-    circle.dataset.journalDay = point.journal_day;
+  const hitRadii = moodChartHitRadii(coordinates);
+  coordinates.forEach(({ x, y, point }, index) => {
+    // Each point is a button: an invisible hit circle (up to 44px) around a small visible dot.
+    const pointButton = document.createElementNS(svgNs, "g");
+    pointButton.setAttribute("class", "mood-chart-point");
+    pointButton.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
+    pointButton.setAttribute("tabindex", "0");
+    pointButton.setAttribute("role", "button");
+    pointButton.dataset.entryId = point.entry_id;
+    pointButton.dataset.mood = point.mood;
+    pointButton.dataset.valence = String(point.valence);
+    pointButton.dataset.journalDay = point.journal_day;
 
     const pointLabel = `${point.title} · ${point.mood} (${formatValenceLabel(point.valence)}) · ${point.journal_day}`;
-    circle.setAttribute("aria-label", pointLabel);
+    pointButton.setAttribute("aria-label", pointLabel);
 
     const tooltip = document.createElementNS(svgNs, "title");
     tooltip.textContent = pointLabel;
-    circle.appendChild(tooltip);
+
+    const hitArea = document.createElementNS(svgNs, "circle");
+    hitArea.setAttribute("class", "mood-chart-hit");
+    hitArea.setAttribute("r", hitRadii[index].toFixed(1));
+
+    const dot = document.createElementNS(svgNs, "circle");
+    dot.setAttribute("class", "mood-chart-dot");
+    dot.setAttribute("r", String(MOOD_CHART_DOT_RADIUS));
+
+    pointButton.append(tooltip, hitArea, dot);
 
     const openPointEntry = () => {
       switchTab("entries");
       openEntryDetail(point.entry_id);
     };
-    circle.addEventListener("click", openPointEntry);
-    circle.addEventListener("keydown", (event) => {
+    pointButton.addEventListener("click", openPointEntry);
+    pointButton.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         openPointEntry();
       }
     });
 
-    svg.appendChild(circle);
-  }
+    svg.appendChild(pointButton);
+  });
 
   els.insightsMoodChart.replaceChildren(svg);
+  // A resize redraw replaces the SVG; keep keyboard focus on the same point.
+  if (focusedEntryId) {
+    svg.querySelector(`.mood-chart-point[data-entry-id="${CSS.escape(focusedEntryId)}"]`)?.focus();
+  }
+}
+
+// Redraw at the new width when the chart's container resizes (rotation, desktop window,
+// or the Insights tab becoming visible after rendering while hidden).
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => {
+    const { points, renderedWidth } = state.moodChart;
+    if (els.insightsMoodChart.clientWidth > 0 && points.length && moodChartWidth() !== renderedWidth) {
+      renderMoodChart(points);
+    }
+  }).observe(els.insightsMoodChart);
 }
 
 function renderFrequentTags(tags) {
@@ -1048,7 +1128,7 @@ function renderInsights(data) {
     els.insightsEmpty.hidden = false;
     els.insightsMoodSection.hidden = true;
     els.insightsTagsSection.hidden = true;
-    els.insightsMoodChart.replaceChildren();
+    clearMoodChart();
     els.insightsTagsList.replaceChildren();
     return;
   }
@@ -1058,7 +1138,7 @@ function renderInsights(data) {
   if (points.length > 0) {
     renderMoodChart(points);
   } else {
-    els.insightsMoodChart.replaceChildren();
+    clearMoodChart();
   }
 
   els.insightsTagsSection.hidden = frequentTags.length === 0;

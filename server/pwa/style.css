@@ -773,19 +773,32 @@ textarea {
 
 .mood-chart-point {
   cursor: pointer;
+  outline: none;
+}
+
+.mood-chart-hit {
+  fill: transparent;
+}
+
+.mood-chart-dot {
   stroke: var(--bg);
   stroke-width: 2;
 }
 
-.mood-chart-point[data-valence="1"] {
+.mood-chart-point:focus-visible .mood-chart-hit {
+  stroke: var(--accent-bright);
+  stroke-width: 2;
+}
+
+.mood-chart-point[data-valence="1"] .mood-chart-dot {
   fill: var(--success);
 }
 
-.mood-chart-point[data-valence="0"] {
+.mood-chart-point[data-valence="0"] .mood-chart-dot {
   fill: var(--accent-bright);
 }
 
-.mood-chart-point[data-valence="-1"] {
+.mood-chart-point[data-valence="-1"] .mood-chart-dot {
   fill: var(--danger);
 }
 

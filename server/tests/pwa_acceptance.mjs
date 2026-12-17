@@ -263,6 +263,33 @@ const READ_EDIT_FORM_EXPR = `(() => ({
   actionItems: document.getElementById('edit-action-items').value,
 }))()`;
 
+/**
+ * Browser expression: rendered geometry of the Mood & Valence chart — SVG size, the smallest
+ * point hit area and visible dot, the gap between the leftmost dot and the "−1" axis label,
+ * the axis label font size, and the Insights card heading (eyebrow) font size for comparison.
+ */
+const MOOD_CHART_GEOMETRY_EXPR = `(() => {
+  const svg = document.querySelector('.mood-chart-svg');
+  const svgRect = svg.getBoundingClientRect();
+  const points = Array.from(svg.querySelectorAll('.mood-chart-point'));
+  const dots = points.map((p) => (p.querySelector('.mood-chart-dot') || p).getBoundingClientRect());
+  const hits = points.map((p) => p.getBoundingClientRect());
+  const minusLabel = Array.from(svg.querySelectorAll('.mood-chart-axis-label')).find((t) => t.textContent === '−1');
+  const leftmostDot = dots.reduce((a, b) => (b.left < a.left ? b : a));
+  const scale = svgRect.width / svg.viewBox.baseVal.width || 1;
+  const firstDot = svg.querySelector('.mood-chart-dot') || points[0];
+  return {
+    svgWidth: Math.round(svgRect.width),
+    svgHeight: Math.round(svgRect.height),
+    minHitPx: Math.round(Math.min(...hits.map((r) => Math.min(r.width, r.height)))),
+    maxDotPx: Math.round(Math.max(...dots.map((r) => r.width))),
+    labelGapPx: Math.round(leftmostDot.left - minusLabel.getBoundingClientRect().right),
+    dotStrokePx: parseFloat(getComputedStyle(firstDot).strokeWidth) * scale,
+    axisFontPx: parseFloat(getComputedStyle(minusLabel).fontSize) * scale,
+    headingFontPx: parseFloat(getComputedStyle(document.querySelector('#insights-mood-section .eyebrow')).fontSize),
+  };
+})()`;
+
 function writeEntryFixture(journalsDir, { createdAt, title, summary, mood, tags, actionItems, transcript }) {
   const id = crypto.randomUUID();
   const shortId = id.slice(0, 8);
@@ -1178,6 +1205,35 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
     assert.equal(moodPoints[2].valence, 1);
     assert.equal(moodPoints[2].journalDay, yesterdayJournalDayStr);
 
+    // 3b. Chart points are exposed to assistive technology as buttons. The chart SVG must be a
+    // labelled group: an "image" role makes its children presentational, hiding the points.
+    const { root: domRoot } = await cdp.send("DOM.getDocument", { depth: 0 });
+    const { nodeId: chartSvgNodeId } = await cdp.send("DOM.querySelector", {
+      nodeId: domRoot.nodeId,
+      selector: ".mood-chart-svg",
+    });
+    const { nodes: [chartSvgAx] } = await cdp.send("Accessibility.getPartialAXTree", {
+      nodeId: chartSvgNodeId,
+      fetchRelatives: false,
+    });
+    assert.equal(chartSvgAx.role?.value, "group", `Chart SVG role is ${chartSvgAx.role?.value}`);
+    assert.match(chartSvgAx.name?.value || "", /Mood over time across 3 Entries/);
+
+    // 3c. Mobile: comfortable touch targets, crisp small dots, and clear space from the −1 label
+    const mobileChart = await cdp.eval(MOOD_CHART_GEOMETRY_EXPR);
+    assert.ok(mobileChart.minHitPx >= 32, `Chart point hit area is only ${mobileChart.minHitPx}px`);
+    assert.ok(mobileChart.maxDotPx <= 16, `Visible chart dots should stay small, got ${mobileChart.maxDotPx}px`);
+    assert.ok(mobileChart.labelGapPx >= 12, `Leftmost point crowds the −1 label (gap ${mobileChart.labelGapPx}px)`);
+    const { nodes: axNodes } = await cdp.send("Accessibility.getFullAXTree");
+    const chartButtonNames = axNodes
+      .filter((node) => !node.ignored && node.role?.value === "button")
+      .map((node) => node.name?.value || "")
+      .filter((name) => / · (anxious|reflective|grateful) /.test(name));
+    assert.deepEqual(
+      chartButtonNames.map((name) => name.split(" · ")[0]),
+      ["Tense Sprint", "Quiet Evening Walk", "Post Midnight Gratitude"]
+    );
+
     // 4. Verify Tag counts ordered by frequency desc, then alphabetically
     const tagCounts = await cdp.eval(`
       Array.from(document.querySelectorAll('.frequent-tag-button')).map(btn => ({
@@ -1199,13 +1255,62 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
     await cdp.eval("document.querySelector('.frequent-tag-button[data-tag=\"night\"]').click()");
     await cdp.waitFor("!document.getElementById('panel-entries').hidden && document.querySelectorAll('.entry-card').length === 2");
 
-    // 6. Returning to Insights and tapping a Mood chart point opens that Entry detail
+    // 6. Returning to Insights, keyboard activation of a Mood chart point opens that Entry detail
     await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
     await cdp.waitFor("!document.getElementById('panel-insights').hidden");
-    await cdp.eval(`document.querySelector('.mood-chart-point[data-entry-id="${entryPostMidnight.id}"]').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    await cdp.eval(`document.querySelector('.mood-chart-point[data-entry-id="${entryOldest.id}"]').focus()`);
+    assert.equal(
+      await cdp.eval(`document.activeElement?.dataset.entryId`),
+      entryOldest.id,
+      "Mood chart points must be keyboard-focusable"
+    );
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await cdp.waitFor(
+      "!document.getElementById('entry-detail-view').hidden && document.getElementById('detail-title').textContent === 'Tense Sprint'"
+    );
+
+    // ...and tapping a point does the same
+    await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
+    await cdp.waitFor("!document.getElementById('panel-insights').hidden");
+    // A real pointer tap at the visible dot's centre (exercises the hit circle, not a synthetic event)
+    const tapPoint = await cdp.eval(`(() => {
+      const dot = document.querySelector('.mood-chart-point[data-entry-id="${entryPostMidnight.id}"] .mood-chart-dot');
+      dot.scrollIntoView({ block: 'center' });
+      const r = dot.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await cdp.send("Input.dispatchMouseEvent", { type, x: tapPoint.x, y: tapPoint.y, button: "left", clickCount: 1 });
+    }
     await cdp.waitFor(
       "!document.getElementById('panel-entries').hidden && !document.getElementById('entry-detail-view').hidden && document.getElementById('detail-title').textContent === 'Post Midnight Gratitude'"
     );
+
+    // 7. Desktop (1280x800): the chart keeps proportional height, dot size and label size
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await cdp.eval("document.querySelector('[data-tab=\"insights\"]').click()");
+    // Wait for the resize redraw: the chart's coordinate width matches its rendered width
+    await cdp.waitFor(`(() => {
+      const svg = document.querySelector('.mood-chart-svg');
+      return svg && svg.getBoundingClientRect().width > 500 &&
+        Math.abs(svg.viewBox.baseVal.width - svg.getBoundingClientRect().width) < 2;
+    })()`);
+    const desktopChart = await cdp.eval(MOOD_CHART_GEOMETRY_EXPR);
+    assert.ok(desktopChart.svgWidth > mobileChart.svgWidth, "Chart should use the wider desktop column");
+    assert.ok(desktopChart.svgHeight <= 240, `Desktop chart is too tall: ${desktopChart.svgHeight}px`);
+    assert.ok(desktopChart.maxDotPx <= 16, `Desktop chart dots are oversized: ${desktopChart.maxDotPx}px`);
+    assert.ok(desktopChart.dotStrokePx <= 3, `Desktop chart strokes are oversized: ${desktopChart.dotStrokePx}px`);
+    assert.ok(
+      desktopChart.axisFontPx <= desktopChart.headingFontPx + 1,
+      `Axis labels (${desktopChart.axisFontPx}px) must not outgrow card headings (${desktopChart.headingFontPx}px)`
+    );
+    assert.ok(desktopChart.minHitPx >= 32);
   } finally {
     if (cdp) cdp.close();
     if (chromeProc) chromeProc.kill();
@@ -1901,11 +2006,29 @@ test("opt-in passphrase encryption, slug-free .enc migration, mobile PWA unlock/
       "Confidential Garden Thoughts"
     );
 
-    // 5. Explicitly lock from PWA Settings -> Unlock Gate reappears and zero secrets/entries in browser storage
+    // 5. Explicitly lock from PWA Settings -> Unlock Gate reappears and zero secrets/entries in browser storage.
+    // Opening Settings starts a vault status check; hold its ("unlocked") response until after
+    // the lock so a stale status can't re-open the journal.
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*/vault/status", requestStage: "Response" }] });
+    const statusPaused = cdp.waitForEvent("Fetch.requestPaused");
     await cdp.eval("document.querySelector('[data-tab=\"settings\"]').click()");
+    const { requestId: staleStatusRequestId } = await statusPaused;
     await cdp.waitFor("!document.getElementById('pwa-lock-journal-btn').hidden");
     await cdp.eval("document.getElementById('pwa-lock-journal-btn').click()");
     await cdp.waitFor("!document.getElementById('vault-gate').hidden && document.getElementById('app-main').hidden");
+    await cdp.send("Fetch.continueRequest", { requestId: staleStatusRequestId });
+    await cdp.send("Fetch.disable");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(
+      await cdp.eval("!document.getElementById('vault-gate').hidden && document.getElementById('app-main').hidden"),
+      true,
+      "A status response issued before the lock must not re-open the journal"
+    );
+    assert.equal(
+      await cdp.eval("document.querySelectorAll('.mood-chart-point').length"),
+      0,
+      "Mood chart points (Entry titles) must not linger after lock"
+    );
 
     const storageSnapshot = await cdp.eval(`JSON.stringify({
       ls: Object.entries(localStorage),
