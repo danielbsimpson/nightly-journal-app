@@ -40,6 +40,8 @@ const state = {
     pendingConfirm: null,
   },
   prompts: [],
+  // "loading" until the first /prompts response, then "ready" or "unavailable".
+  promptsStatus: "loading",
   promptIndex: 0,
   usePrompt: true,
   activeEntry: null,
@@ -1481,23 +1483,35 @@ function updateRecordReadiness() {
 async function loadPrompts() {
   try {
     state.prompts = await apiFetch("/prompts");
-    renderCurrentPrompt();
+    state.promptsStatus = "ready";
   } catch {
-    els.promptPreview.textContent = "Prompts unavailable while laptop is offline.";
+    // Drop any earlier list so a stale Prompt is never attached while none is shown.
+    state.prompts = [];
+    state.promptsStatus = "unavailable";
   }
+  renderCurrentPrompt();
+}
+
+function hasUsablePrompts() {
+  return state.promptsStatus === "ready" && state.prompts.length > 0;
 }
 
 function getSelectedPrompt() {
-  if (!state.usePrompt || !state.prompts.length) {
+  if (!state.usePrompt || !hasUsablePrompts()) {
     return null;
   }
   return state.prompts[state.promptIndex % state.prompts.length];
 }
 
+const PROMPT_STATUS_COPY = {
+  loading: "Loading prompts…",
+  unavailable: "Prompts unavailable while laptop is offline.",
+};
+
 function renderCurrentPrompt() {
   els.togglePromptBtn.setAttribute("aria-pressed", String(state.usePrompt));
   els.togglePromptBtn.textContent = state.usePrompt ? "Using prompt" : "No prompt";
-  els.nextPromptBtn.disabled = !state.usePrompt || !state.prompts.length;
+  els.nextPromptBtn.disabled = !state.usePrompt || !hasUsablePrompts();
 
   if (!state.usePrompt) {
     els.promptPreview.textContent = "Freeform reflection (no prompt attached).";
@@ -1506,6 +1520,10 @@ function renderCurrentPrompt() {
   }
 
   els.promptPreview.classList.remove("is-muted");
+  if (state.promptsStatus !== "ready") {
+    els.promptPreview.textContent = PROMPT_STATUS_COPY[state.promptsStatus];
+    return;
+  }
   if (!state.prompts.length) {
     els.promptPreview.textContent = "No prompts available.";
     return;

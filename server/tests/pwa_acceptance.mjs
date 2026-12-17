@@ -89,6 +89,28 @@ class CDPClient {
     this.wsUrl = wsUrl;
     this.nextId = 0;
     this.pending = new Map();
+    this.eventWaiters = [];
+  }
+
+  /** Resolves with the params of the next CDP event named `method`. */
+  waitForEvent(method, timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        method,
+        resolve: (params) => {
+          clearTimeout(timer);
+          resolve(params);
+        },
+      };
+      const timer = setTimeout(() => {
+        const idx = this.eventWaiters.indexOf(waiter);
+        if (idx !== -1) {
+          this.eventWaiters.splice(idx, 1);
+          reject(new Error(`Timed out waiting for CDP event: ${method}`));
+        }
+      }, timeoutMs);
+      this.eventWaiters.push(waiter);
+    });
   }
 
   async connect() {
@@ -106,6 +128,12 @@ class CDPClient {
           reject(new Error(`CDP error: ${JSON.stringify(msg.error)}`));
         } else {
           resolve(msg.result);
+        }
+      } else if (msg.method) {
+        const idx = this.eventWaiters.findIndex((w) => w.method === msg.method);
+        if (idx !== -1) {
+          const [waiter] = this.eventWaiters.splice(idx, 1);
+          waiter.resolve(msg.params);
         }
       }
     });
@@ -642,7 +670,51 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
       mobile: true,
     });
 
+    // Intercept the Prompts request so the Record tab is deterministically observed
+    // while Prompts are unavailable and while they are still loading.
+    const promptUiExpr = `(() => ({
+      nextDisabled: document.getElementById('next-prompt-btn').disabled,
+      preview: document.getElementById('prompt-preview').textContent,
+    }))()`;
+    const tapPromptControlsExpr = `(() => {
+      document.getElementById('next-prompt-btn').click();
+      document.getElementById('toggle-prompt-btn').click();
+      document.getElementById('toggle-prompt-btn').click();
+    })()`;
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*/prompts", requestStage: "Request" }] });
+
+    // 0a. When the Prompts request fails, "Another prompt" stays disabled, even after toggling freeform
+    let promptsPaused = cdp.waitForEvent("Fetch.requestPaused");
     await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+    await cdp.send("Fetch.failRequest", {
+      requestId: (await promptsPaused).requestId,
+      errorReason: "ConnectionRefused",
+    });
+    await cdp.waitFor("document.getElementById('prompt-preview').textContent.includes('unavailable')");
+    await cdp.eval(tapPromptControlsExpr);
+    assert.deepEqual(await cdp.eval(promptUiExpr), {
+      nextDisabled: true,
+      preview: "Prompts unavailable while laptop is offline.",
+    });
+
+    // 0b. While Prompts are still loading, tapping the Prompt controls changes nothing.
+    // Park on a blank page first so a /prompts retry from the previous page can't be
+    // mistaken for the fresh page's request.
+    await cdp.send("Fetch.disable");
+    await cdp.send("Page.navigate", { url: "about:blank" });
+    await cdp.waitFor("location.href === 'about:blank'");
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*/prompts", requestStage: "Request" }] });
+    promptsPaused = cdp.waitForEvent("Fetch.requestPaused");
+    await cdp.send("Page.navigate", { url: `${baseUrl}/` });
+    const { requestId: promptsRequestId } = await promptsPaused;
+    await cdp.eval(tapPromptControlsExpr);
+    assert.deepEqual(await cdp.eval(promptUiExpr), {
+      nextDisabled: true,
+      preview: "Loading prompts…",
+    });
+    await cdp.send("Fetch.continueRequest", { requestId: promptsRequestId });
+    await cdp.send("Fetch.disable");
+
     await cdp.waitFor(
       "document.getElementById('offline-banner').hidden === true && document.getElementById('mood-filter-bar')?.children.length > 0"
     );
@@ -655,7 +727,28 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
     const readinessText = await cdp.eval("document.getElementById('record-readiness-copy').textContent");
     assert.ok(readinessText.includes("Transcription is ready"));
 
-    // 2. Choose the second optional Prompt
+    // 2. Once Prompts have loaded, choose the second optional Prompt
+    await cdp.waitFor("document.getElementById('next-prompt-btn').disabled === false");
+
+    const nextPromptStyleExpr = `(() => {
+      const btn = document.getElementById('next-prompt-btn');
+      const style = getComputedStyle(btn);
+      return { disabled: btn.disabled, opacity: Number(style.opacity), cursor: style.cursor };
+    })()`;
+    const enabledStyle = await cdp.eval(nextPromptStyleExpr);
+    assert.equal(enabledStyle.opacity, 1);
+    assert.equal(enabledStyle.cursor, "pointer");
+
+    // Freeform mode disables "Another prompt" with visibly disabled styling
+    await cdp.eval("document.getElementById('toggle-prompt-btn').click()");
+    const freeformStyle = await cdp.eval(nextPromptStyleExpr);
+    assert.equal(freeformStyle.disabled, true);
+    assert.ok(freeformStyle.opacity < 0.6, `Expected reduced opacity, got ${freeformStyle.opacity}`);
+    assert.equal(freeformStyle.cursor, "not-allowed");
+
+    await cdp.eval("document.getElementById('toggle-prompt-btn').click()");
+    assert.equal(await cdp.eval("document.getElementById('next-prompt-btn').disabled"), false);
+
     const initialPrompt = await cdp.eval("document.getElementById('prompt-preview').textContent");
     await cdp.eval("document.getElementById('next-prompt-btn').click()");
     const selectedPrompt = await cdp.eval("document.getElementById('prompt-preview').textContent");
