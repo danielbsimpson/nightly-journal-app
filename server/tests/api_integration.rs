@@ -633,6 +633,7 @@ async fn embedded_ios_pwa_assets_manifest_and_icons_are_served() {
     assert!(html.contains("viewport-fit=cover"));
     assert!(html.contains("rel=\"manifest\""));
     assert!(html.contains("rel=\"apple-touch-icon\""));
+    assert!(html.contains("rel=\"icon\""));
 
     // Manifest JSON
     let manifest_resp = app
@@ -651,8 +652,9 @@ async fn embedded_ios_pwa_assets_manifest_and_icons_are_served() {
     assert_eq!(manifest["start_url"], "/");
     assert!(manifest["icons"].as_array().unwrap().len() >= 2);
 
-    // Valid PNG touch icons
+    // Valid PNG touch icons, plus /favicon.ico for clients that ignore <link rel="icon">
     for icon_path in [
+        "/favicon.ico",
         "/icons/apple-touch-icon.png",
         "/icons/icon-192.png",
         "/icons/icon-512.png",

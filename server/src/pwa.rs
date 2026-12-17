@@ -13,10 +13,11 @@ struct PwaAssets;
 
 pub async fn serve_pwa(uri: Uri) -> Response {
     let raw_path = uri.path().trim_start_matches('/');
-    let asset_path = if raw_path.is_empty() {
-        "index.html"
-    } else {
-        raw_path
+    let asset_path = match raw_path {
+        "" => "index.html",
+        // Browsers and bookmark fetchers request /favicon.ico regardless of <link rel="icon">.
+        "favicon.ico" => "icons/icon-192.png",
+        other => other,
     };
 
     let Some(file) = PwaAssets::get(asset_path) else {

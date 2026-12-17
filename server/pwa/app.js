@@ -39,6 +39,9 @@ const state = {
     status: "",
     pendingConfirm: null,
   },
+  // Pending debounced search, and the id of the newest /entries query (older responses are dropped).
+  searchDebounceTimer: null,
+  latestEntriesRequestId: 0,
   prompts: [],
   // "loading" until the first /prompts response, then "ready" or "unavailable".
   promptsStatus: "loading",
@@ -669,8 +672,7 @@ function renderMoodFilterBar() {
     btn.addEventListener("click", () => {
       state.selectedMood = state.selectedMood === mood ? "" : mood;
       renderMoodFilterBar();
-      updateClearFiltersVisibility();
-      loadEntries();
+      loadEntriesNow();
     });
     els.moodFilterBar.appendChild(btn);
   }
@@ -692,8 +694,7 @@ function renderTagFilterBar() {
     btn.addEventListener("click", () => {
       state.selectedTag = state.selectedTag === tag ? "" : tag;
       renderTagFilterBar();
-      updateClearFiltersVisibility();
-      loadEntries();
+      loadEntriesNow();
     });
     els.tagFilterBar.appendChild(btn);
   }
@@ -782,7 +783,17 @@ function renderEntriesList() {
   }
 }
 
+// Run the Entries query immediately for the live search text, cancelling any pending
+// debounced search so a filter tap never races a stale or duplicate request.
+function loadEntriesNow() {
+  clearTimeout(state.searchDebounceTimer);
+  state.query = els.searchInput.value;
+  updateClearFiltersVisibility();
+  return loadEntries();
+}
+
 async function loadEntries() {
+  const requestId = ++state.latestEntriesRequestId;
   const params = new URLSearchParams();
   if (state.query.trim()) params.set("q", state.query.trim());
   if (state.selectedMood) params.set("mood", state.selectedMood);
@@ -790,9 +801,13 @@ async function loadEntries() {
   const qs = params.toString() ? `?${params.toString()}` : "";
 
   try {
-    state.entries = await apiFetch(`/entries${qs}`);
+    const entries = await apiFetch(`/entries${qs}`);
+    // A newer query was issued while this one was in flight; its result wins.
+    if (requestId !== state.latestEntriesRequestId) return;
+    state.entries = entries;
     renderEntriesList();
   } catch (err) {
+    if (requestId !== state.latestEntriesRequestId) return;
     if (!state.online) {
       els.entriesStatus.textContent = "Laptop offline — unable to load entries.";
     } else {
@@ -1003,10 +1018,9 @@ function renderFrequentTags(tags) {
     btn.addEventListener("click", () => {
       state.selectedTag = item.tag;
       renderTagFilterBar();
-      updateClearFiltersVisibility();
       closeEntryDetail();
       switchTab("entries");
-      loadEntries();
+      loadEntriesNow();
     });
 
     li.appendChild(btn);
@@ -2005,23 +2019,20 @@ function bindEvents() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   }
 
-  let searchTimer = null;
   els.searchInput.addEventListener("input", () => {
     state.query = els.searchInput.value;
     updateClearFiltersVisibility();
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => loadEntries(), 120);
+    clearTimeout(state.searchDebounceTimer);
+    state.searchDebounceTimer = setTimeout(() => loadEntries(), 120);
   });
 
   els.clearFiltersBtn.addEventListener("click", () => {
-    state.query = "";
     state.selectedMood = "";
     state.selectedTag = "";
     els.searchInput.value = "";
     renderMoodFilterBar();
     renderTagFilterBar();
-    updateClearFiltersVisibility();
-    loadEntries();
+    loadEntriesNow();
   });
 
   els.detailBackBtn.addEventListener("click", closeEntryDetail);

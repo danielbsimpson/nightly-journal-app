@@ -70,6 +70,16 @@ function getFreePort() {
   });
 }
 
+/** Polls a Node-side `predicate` until it returns truthy, or throws after `timeoutMs`. */
+async function waitUntil(predicate, description, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
 async function waitForHttp(url, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -90,6 +100,12 @@ class CDPClient {
     this.nextId = 0;
     this.pending = new Map();
     this.eventWaiters = [];
+    this.eventListeners = [];
+  }
+
+  /** Calls `handler(params)` for every CDP event named `method`. */
+  on(method, handler) {
+    this.eventListeners.push({ method, handler });
   }
 
   /** Resolves with the params of the next CDP event named `method`. */
@@ -130,6 +146,9 @@ class CDPClient {
           resolve(msg.result);
         }
       } else if (msg.method) {
+        for (const listener of this.eventListeners) {
+          if (listener.method === msg.method) listener.handler(msg.params);
+        }
         const idx = this.eventWaiters.findIndex((w) => w.method === msg.method);
         if (idx !== -1) {
           const [waiter] = this.eventWaiters.splice(idx, 1);
@@ -336,10 +355,32 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
       mobile: true,
     });
 
+    // Record every failed request and console/log error during the initial PWA load
+    const loadErrors = [];
+    cdp.on("Network.responseReceived", ({ response }) => {
+      if (response.status >= 400) loadErrors.push(`HTTP ${response.status} ${response.url}`);
+    });
+    cdp.on("Log.entryAdded", ({ entry }) => {
+      if (entry.level === "error") loadErrors.push(`log: ${entry.text} ${entry.url || ""}`);
+    });
+    cdp.on("Runtime.consoleAPICalled", ({ type, args }) => {
+      if (type === "error") loadErrors.push(`console: ${args.map((a) => a.value).join(" ")}`);
+    });
+    await cdp.send("Network.enable");
+    await cdp.send("Log.enable");
+
     await cdp.send("Page.navigate", { url: `${baseUrl}/` });
 
     // Wait for Entries to load into the archive list
     await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+
+    // 0. Clean load: no 404s (e.g. /favicon.ico) and no console errors. Favicon requests
+    // happen after load, so allow a short settle period.
+    await cdp.waitFor("document.readyState === 'complete'");
+    await new Promise((r) => setTimeout(r, 750));
+    assert.deepEqual(loadErrors, []);
+    await cdp.send("Network.disable");
+    await cdp.send("Log.disable");
 
     // 1. Verify iOS PWA meta tags, manifest link, touch icon, and bottom tab bar
     const pwaMeta = await cdp.eval(`(() => ({
@@ -397,6 +438,69 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
 
     await cdp.eval("document.querySelector('[data-tag=\"walk\"]').click()");
     await cdp.waitFor("document.querySelectorAll('.entry-card').length === 2");
+
+    await cdp.eval("document.getElementById('clear-filters-btn').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+
+    // 3b. Clearing the search and immediately tapping a Mood chip issues a single request
+    // for the live search text + filter, and a slower earlier search response can't win.
+    const pausedEntryRequests = [];
+    cdp.on("Fetch.requestPaused", ({ requestId, request }) => {
+      pausedEntryRequests.push({ requestId, query: new URL(request.url).search });
+    });
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*/entries?*", requestStage: "Request" }] });
+
+    await cdp.eval(`(() => {
+      const input = document.getElementById('search-input');
+      input.value = 'streetlights';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitUntil(() => pausedEntryRequests.length > 0, "the debounced search request");
+    assert.deepEqual(pausedEntryRequests.map((r) => r.query), ["?q=streetlights"]);
+    const staleSearchRequest = pausedEntryRequests.shift();
+
+    await cdp.eval(`(() => {
+      const input = document.getElementById('search-input');
+      input.value = 'stre';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('[data-mood="anxious"]').click();
+    })()`);
+    // Wait well past the search debounce so any late debounced request would be caught
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual(pausedEntryRequests.map((r) => r.query), ["?mood=anxious"]);
+
+    // Release the filter response first, then the earlier search response last
+    for (const { requestId } of pausedEntryRequests.splice(0)) {
+      await cdp.send("Fetch.continueRequest", { requestId });
+    }
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 1");
+    await cdp.send("Fetch.continueRequest", { requestId: staleSearchRequest.requestId });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(
+      await cdp.eval("Array.from(document.querySelectorAll('.entry-card-title')).map((el) => el.textContent)"),
+      ["Release Deadline Prep"]
+    );
+
+    // The same holds for Tag chips: editing the search then tapping a Tag sends one live request
+    await cdp.eval(`(() => {
+      document.querySelector('[data-mood="anxious"]').click();
+      const input = document.getElementById('search-input');
+      input.value = 'coffee';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('[data-tag="walk"]').click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 500));
+    // One request for deselecting the Mood chip, one for the Tag tap, and no debounced extra.
+    assert.deepEqual(pausedEntryRequests.map((r) => r.query), ["", "?q=coffee&tag=walk"]);
+    for (const { requestId } of pausedEntryRequests.splice(0)) {
+      await cdp.send("Fetch.continueRequest", { requestId });
+    }
+    await cdp.send("Fetch.disable");
+    await cdp.waitFor(
+      "Array.from(document.querySelectorAll('.entry-card-title')).map((el) => el.textContent).join() === 'Quiet Morning Coffee'"
+    );
 
     await cdp.eval("document.getElementById('clear-filters-btn').click()");
     await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
