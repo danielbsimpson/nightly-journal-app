@@ -1242,6 +1242,7 @@ function renderWeeklyReviews() {
     regenConfirm.setAttribute("role", "alert");
     regenConfirm.hidden = !regenConfirmOpen;
     const regenCopy = document.createElement("span");
+    regenCopy.className = "confirm-bar-copy";
     regenCopy.textContent = "Replace this Weekly Review with a fresh model interpretation?";
     const regenConfirmActions = document.createElement("div");
     regenConfirmActions.className = "confirm-bar-actions";
@@ -1258,11 +1259,12 @@ function renderWeeklyReviews() {
     regenConfirm.append(regenCopy, regenConfirmActions);
 
     const deleteConfirm = document.createElement("div");
-    deleteConfirm.className = "confirm-bar";
+    deleteConfirm.className = "confirm-bar is-danger";
     deleteConfirm.dataset.confirm = "delete";
     deleteConfirm.setAttribute("role", "alert");
     deleteConfirm.hidden = !deleteConfirmOpen;
     const deleteCopy = document.createElement("span");
+    deleteCopy.className = "confirm-bar-copy";
     deleteCopy.textContent = "Move this Weekly Review to trash?";
     const deleteConfirmActions = document.createElement("div");
     deleteConfirmActions.className = "confirm-bar-actions";

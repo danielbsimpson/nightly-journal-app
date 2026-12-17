@@ -211,6 +211,44 @@ function isRenderedExpr(id) {
   })()`;
 }
 
+/**
+ * Asserts the visible inline confirmation bar matching `selector` fits a phone screen:
+ * nothing pokes past the bar, its parent or the viewport; button labels stay on one line;
+ * the copy isn't squeezed into a narrow column; and the bar's tint matches the colour of
+ * its own confirm button (danger for trash, accent for non-destructive actions).
+ */
+async function assertConfirmBarFits(cdp, selector) {
+  const layout = await cdp.eval(`(() => {
+    const bar = document.querySelector(${JSON.stringify(selector)});
+    const barRect = bar.getBoundingClientRect();
+    const parentRect = bar.parentElement.getBoundingClientRect();
+    const lineCount = (el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size;
+    };
+    const rgbOf = (color) => color.match(/\\d+/g).slice(0, 3).join(',');
+    return {
+      overflowPx: Math.max(0, ...[
+        barRect.right - parentRect.right,
+        parentRect.left - barRect.left,
+        barRect.right - window.innerWidth,
+        bar.scrollWidth - bar.clientWidth,
+        ...Array.from(bar.querySelectorAll('*')).map((el) => el.getBoundingClientRect().right - barRect.right),
+      ].map((n) => Math.round(n))),
+      wrappedButtons: Array.from(bar.querySelectorAll('button')).filter((b) => lineCount(b) > 1).map((b) => b.textContent),
+      copyLines: lineCount(bar.querySelector('.confirm-bar-copy')),
+      barTone: rgbOf(getComputedStyle(bar).borderTopColor),
+      confirmButtonTone: rgbOf(getComputedStyle(bar.querySelector('.confirm-bar-actions button')).backgroundColor),
+    };
+  })()`);
+  assert.equal(layout.overflowPx, 0, `${selector} overflows at 390x844`);
+  assert.deepEqual(layout.wrappedButtons, [], `${selector} button labels wrap`);
+  assert.ok(layout.copyLines <= 2, `${selector} copy is squeezed onto ${layout.copyLines} lines`);
+  assert.equal(layout.barTone, layout.confirmButtonTone, `${selector} tint must match its confirm button`);
+  return layout;
+}
+
 /** Browser expression: ids/classes of `[hidden]` elements whose computed display is not `none`. */
 const LEAKED_HIDDEN_ELEMENTS_EXPR = `Array.from(document.querySelectorAll('[hidden]'))
   .filter((el) => getComputedStyle(el).display !== 'none')
@@ -585,6 +623,7 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
 
     await cdp.eval("document.getElementById('detail-delete-btn').click()");
     await cdp.waitFor("!document.getElementById('delete-confirm-bar').hidden");
+    await assertConfirmBarFits(cdp, "#delete-confirm-bar");
     await cdp.eval("document.getElementById('confirm-delete-btn').click()");
 
     await cdp.waitFor(
@@ -1548,6 +1587,7 @@ test("iOS PWA mobile acceptance: Weekly Reviews toggle, sync, outdated on Entry 
     // 4. Regenerate Weekly Review with inline confirmation
     await cdp.eval("document.querySelector('.weekly-review-card [data-action=\"regenerate\"]').click()");
     await cdp.waitFor("!document.querySelector('.weekly-review-card [data-confirm=\"regenerate\"]').hidden");
+    const regenBar = await assertConfirmBarFits(cdp, '.weekly-review-card [data-confirm="regenerate"]');
     await cdp.eval("document.querySelector('.weekly-review-card [data-confirm-action=\"regenerate\"]').click()");
     await cdp.waitFor("document.querySelector('.weekly-review-title')?.textContent === 'Refreshed Weekly Synthesis'");
 
@@ -1559,6 +1599,8 @@ test("iOS PWA mobile acceptance: Weekly Reviews toggle, sync, outdated on Entry 
     // 5. Delete Weekly Review with inline confirmation
     await cdp.eval("document.querySelector('.weekly-review-card [data-action=\"delete\"]').click()");
     await cdp.waitFor("!document.querySelector('.weekly-review-card [data-confirm=\"delete\"]').hidden");
+    const reviewDeleteBar = await assertConfirmBarFits(cdp, '.weekly-review-card [data-confirm="delete"]');
+    assert.notEqual(regenBar.barTone, reviewDeleteBar.barTone, "Regenerate must not share the trash (danger) tint");
     await cdp.eval("document.querySelector('.weekly-review-card [data-confirm-action=\"delete\"]').click()");
     await cdp.waitFor("document.querySelectorAll('.weekly-review-card').length === 0");
     assert.equal(

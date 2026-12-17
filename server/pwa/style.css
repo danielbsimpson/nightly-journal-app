@@ -445,21 +445,41 @@ textarea {
   margin-top: 4px;
 }
 
+/* Inline confirmation: copy and actions sit side by side when there is room, and the
+   actions wrap onto their own row on narrow (phone) widths instead of overflowing.
+   Accent-toned by default; `.is-danger` marks destructive (move-to-trash) confirmations. */
 .confirm-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 12px 14px;
   margin-bottom: 12px;
   border-radius: 12px;
+  background: rgb(217 166 135 / 12%);
+  border: 1px solid rgb(217 166 135 / 40%);
+}
+
+.confirm-bar.is-danger {
   background: rgb(230 131 121 / 14%);
-  border: 1px solid rgb(230 131 121 / 42%);
+  border-color: rgb(230 131 121 / 42%);
+}
+
+.confirm-bar-copy {
+  flex: 1 1 14rem;
+  min-width: 0;
 }
 
 .confirm-bar-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+  margin-left: auto;
+}
+
+.confirm-bar-actions button {
+  white-space: nowrap;
 }
 
 .error-banner {
