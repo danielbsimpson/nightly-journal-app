@@ -260,7 +260,7 @@ pub fn set_enabled(journals_dir: &Path, enabled: bool) -> io::Result<bool> {
     Ok(enabled)
 }
 
-fn read_review_file(path: &Path, key: Option<&VaultKey>) -> Option<WeeklyReview> {
+pub(crate) fn read_review_file(path: &Path, key: Option<&VaultKey>) -> Option<WeeklyReview> {
     if !path.is_file() {
         return None;
     }
@@ -334,7 +334,7 @@ fn read_review_file(path: &Path, key: Option<&VaultKey>) -> Option<WeeklyReview>
     }
 }
 
-fn save_review(
+pub(crate) fn save_review(
     journals_dir: &Path,
     review: &WeeklyReview,
     key: Option<&VaultKey>,

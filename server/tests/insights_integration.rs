@@ -540,3 +540,67 @@ async fn insights_updates_live_on_create_edit_and_delete() {
     assert_eq!(after_delete["mood_over_time"], json!([]));
     assert_eq!(after_delete["frequent_tags"], json!([]));
 }
+
+#[tokio::test]
+async fn inclusive_insights_range_keeps_all_time_streak_across_new_year() {
+    let tmp = TempDir::new().unwrap();
+    let now = local_utc(2026, 1, 1, 20, 0);
+    for time in [
+        local_utc(2025, 12, 31, 23, 0),
+        local_utc(2026, 1, 1, 5, 0),
+        now,
+    ] {
+        write_entry_fixture(
+            tmp.path(),
+            time,
+            "Day",
+            "neutral",
+            if time == now {
+                &["today", "sun", "moon"]
+            } else {
+                &["yesterday", "rain", "wind"]
+            },
+            "one two",
+        );
+    }
+    let app = build_app_with_clock(test_settings(&tmp, 6), Arc::new(move || now)).unwrap();
+    for (query, count) in [
+        ("?start=2025-12-31&end=2025-12-31", 2),
+        ("?days=1", 1),
+        ("", 3),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                Method::GET,
+                &format!("/insights{query}"),
+                &Value::Null,
+            ))
+            .await
+            .unwrap();
+        let data = response_json(response).await;
+        assert_eq!(data["total_entries"], count);
+        assert_eq!(data["current_streak"], 2);
+        assert_eq!(data["total_words"], count * 2);
+        if count == 2 {
+            assert_eq!(
+                data["frequent_tags"],
+                json!([{"tag":"rain","count":2},{"tag":"wind","count":2},{"tag":"yesterday","count":2}])
+            );
+        }
+    }
+    for query in ["start=2026-01-01&end=2025-12-31", "days=0", "start=oops"] {
+        assert_eq!(
+            app.clone()
+                .oneshot(json_request(
+                    Method::GET,
+                    &format!("/insights?{query}"),
+                    &Value::Null
+                ))
+                .await
+                .unwrap()
+                .status(),
+            422
+        );
+    }
+}

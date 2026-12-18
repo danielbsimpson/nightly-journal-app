@@ -691,6 +691,30 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
     assert.ok(!fs.existsSync(path.join(journalsDir, entryWork.filename)));
     assert.ok(fs.existsSync(path.join(journalsDir, ".trash", entryWork.filename)));
 
+    // A second saved Entry on May 9 must appear alongside the post-midnight one.
+    const another = writeEntryFixture(path.join(journalsDir, ".trash"), {
+      createdAt: new Date(2026, 4, 9, 18), title: "Evening", summary: "Early walk",
+      mood: "neutral", tags: ["walk", "town", "home"], transcript: "Outside.",
+    });
+    await cdp.eval("document.querySelector('#trash summary').click()");
+    await cdp.waitFor("document.querySelector('#trash-list button')");
+    await cdp.eval("document.querySelector('#trash-list button').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3 && document.querySelectorAll('#trash-list button').length === 1");
+    await cdp.eval("document.querySelector('#trash-list button').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 4 && !document.querySelector('#trash-list button')");
+    assert.ok(fs.existsSync(path.join(journalsDir, another.filename)));
+
+    await cdp.eval("document.querySelector('#calendar summary').click()");
+    await cdp.waitFor(`document.querySelector('[data-day="2026-05-09"].saved')`);
+    await cdp.eval("document.querySelector('[data-day=\"2026-05-09\"]').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 2");
+    await cdp.eval("for (let i=0; i<8; i++) document.querySelector('#next-month').click()");
+    await cdp.waitFor(`document.querySelector('[data-day="2027-01-01"]')`);
+    await cdp.eval("document.querySelector('#days button').click()");
+    await cdp.waitFor("!document.querySelector('.entry-card')");
+    await cdp.eval("document.querySelector('#clear-date').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 4");
+
     // 6. Stop the Rust server and verify "Laptop offline" banner & zero browser storage
     serverProc.kill();
     serverProc = null;
@@ -1448,6 +1472,25 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
       `Axis labels (${desktopChart.axisFontPx}px) must not outgrow card headings (${desktopChart.headingFontPx}px)`
     );
     assert.ok(desktopChart.minHitPx >= 32);
+
+    await cdp.eval(`(() => {
+      const range = document.querySelector('#insights-range');
+      window.changeRange = value => { range.value = value; range.dispatchEvent(new Event('change')); };
+      const original = window.fetch;
+      window.fetch = (url, opts) => String(url).includes('days=7')
+        ? new Promise(resolve => { window.releaseRange = () => resolve(Response.json({total_entries: 999})); })
+        : original(url, opts);
+      changeRange('7');
+      changeRange('custom');
+      for (const input of document.querySelectorAll('#custom-range input')) input.value = '${currentJournalDayStr}';
+      document.querySelector('#custom-range input').dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    await cdp.waitFor("!document.querySelector('#insights-empty').hidden");
+    await cdp.eval("releaseRange()");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(await cdp.eval("document.querySelector('#insights-total-entries').textContent"), "0");
+    await cdp.eval("changeRange('all')");
+    await cdp.waitFor("document.querySelector('#insights-total-entries').textContent === '3'");
 
     // Same instant and ten seconds apart on the same row, with a later outlier.
     await cdp.eval(`(async () => {
@@ -2252,6 +2295,26 @@ test("opt-in passphrase encryption, slug-free .enc migration, mobile PWA unlock/
     const pdfText = await exportPdfRes.text();
     assert.ok(pdfText.startsWith("%PDF-1.4\n"));
     assert.ok(pdfText.includes("Confidential Garden Thoughts"));
+
+    await cdp.eval(`(async () => {
+      const data = await (await fetch('/export')).text();
+      const input = document.querySelector('#backup-file');
+      window.selectBackup = () => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([data], 'backup.json', {type:'application/json'}));
+        input.files = transfer.files;
+        document.querySelector('#backup-mode').value = 'merge';
+        document.querySelector('#backup-preview').click();
+      };
+      selectBackup();
+    })()`);
+    await cdp.waitFor("!document.querySelector('#backup-confirm').hidden");
+    await cdp.eval("document.querySelector('#backup-cancel').click()");
+    assert.equal(await cdp.eval("document.querySelector('#backup-file').files.length"), 0);
+    await cdp.eval("selectBackup()");
+    await cdp.waitFor("!document.querySelector('#backup-confirm').hidden");
+    await cdp.eval("document.querySelector('#backup-confirm').click()");
+    await cdp.waitFor("document.querySelector('#backup-result').textContent.includes('Skipped 1')");
 
     // 3. Lock from /admin -> export controls hidden and /export returns 423 Locked
     await cdp.eval("document.getElementById('admin-lock-btn').click()");

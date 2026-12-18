@@ -157,9 +157,9 @@ impl EntryIndex {
     }
 
     /// Return Tag usage counts across active Entries, most frequent first, then alphabetically.
-    fn sorted_tag_counts(&self) -> Vec<TagCount> {
+    fn sorted_tag_counts<'a>(entries: impl Iterator<Item = &'a IndexedEntry>) -> Vec<TagCount> {
         let mut counts: HashMap<&str, usize> = HashMap::new();
-        for entry in self.entries.values() {
+        for entry in entries {
             for tag in &entry.tags {
                 *counts.entry(tag.as_str()).or_insert(0) += 1;
             }
@@ -177,17 +177,31 @@ impl EntryIndex {
 
     /// Return unique Tags across active Entries, most frequent first, then alphabetically.
     pub fn list_tags(&self) -> Vec<String> {
-        self.sorted_tag_counts()
+        Self::sorted_tag_counts(self.entries.values())
             .into_iter()
             .map(|item| item.tag)
             .collect()
     }
 
     /// Compute Mood over time, frequent Tags, totals, and Streak from the in-memory index.
-    pub fn insights(&self, day_boundary_hour: u32, now: DateTime<Utc>) -> Insights {
+    pub fn insights(
+        &self,
+        day_boundary_hour: u32,
+        now: DateTime<Utc>,
+        range: std::ops::RangeInclusive<NaiveDate>,
+    ) -> Insights {
         let current_journal_day = journal_day_for(now, day_boundary_hour);
 
-        let mut chronological: Vec<&IndexedEntry> = self.entries.values().collect();
+        let mut journal_days = HashSet::new();
+        let mut chronological: Vec<_> = self
+            .entries
+            .values()
+            .filter(|entry| {
+                let day = journal_day_for(entry.created_at, day_boundary_hour);
+                journal_days.insert(day);
+                range.contains(&day)
+            })
+            .collect();
         chronological.sort_by(|a, b| {
             a.created_at
                 .cmp(&b.created_at)
@@ -195,12 +209,10 @@ impl EntryIndex {
         });
 
         let mut mood_over_time = Vec::with_capacity(chronological.len());
-        let mut journal_days = HashSet::new();
         let mut total_words = 0usize;
 
         for item in &chronological {
             let entry_day = journal_day_for(item.created_at, day_boundary_hour);
-            journal_days.insert(entry_day);
             total_words += item.word_count;
             mood_over_time.push(MoodPoint {
                 entry_id: item.id,
@@ -218,7 +230,7 @@ impl EntryIndex {
             current_streak: compute_streak(&journal_days, current_journal_day),
             current_journal_day,
             mood_over_time,
-            frequent_tags: self.sorted_tag_counts(),
+            frequent_tags: Self::sorted_tag_counts(chronological.iter().copied()),
         }
     }
 }

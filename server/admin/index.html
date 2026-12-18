@@ -168,7 +168,9 @@
         font-size: 13px;
         color: var(--muted);
       }
-      input[type="text"], input[type="url"], input[type="password"], input[type="number"] {
+      #backup-result { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.6; }
+      #backup-controls { display: grid; gap: 12px; }
+      #backup-controls input, #backup-controls select, input[type="text"], input[type="url"], input[type="password"], input[type="number"] {
         background: var(--surface-alt);
         border: 1px solid var(--border);
         border-radius: 8px;
@@ -521,6 +523,24 @@
           </div>
         </section>
 
+        <section class="card" id="backup-controls" hidden aria-label="Import JSON backup">
+          <h2>Import JSON backup</h2>
+          <p class="muted">Choose a version 2 bulk JSON export (up to 128 MB). Preview first. Existing writing is always kept.</p>
+          <label for="backup-file">Backup file</label>
+          <input type="file" id="backup-file" accept=".json,application/json">
+          <label for="backup-mode">Destination</label>
+          <select id="backup-mode">
+            <option value="restore">Restore into an empty journal</option>
+            <option value="merge">Merge missing records</option>
+          </select>
+          <div class="export-actions">
+            <button class="btn-secondary" id="backup-preview">Preview import</button>
+            <button class="btn-secondary" id="backup-cancel">Cancel</button>
+          </div>
+          <p id="backup-result" role="status"></p>
+          <button class="btn-primary" id="backup-confirm" hidden>Confirm import</button>
+        </section>
+
         <section class="card" aria-label="Plaintext export">
           <h2>Plaintext Export</h2>
           <p class="muted" id="export-locked-note" hidden>
@@ -670,7 +690,79 @@
         }
       }
 
+      const backupControls = document.getElementById("backup-controls");
+      const backupFile = document.getElementById("backup-file");
+      const backupMode = document.getElementById("backup-mode");
+      const backupPreview = document.getElementById("backup-preview");
+      const backupCancel = document.getElementById("backup-cancel");
+      const backupConfirm = document.getElementById("backup-confirm");
+      const backupResult = document.getElementById("backup-result");
+      let importToken;
+      let importVersion = 0;
+
+      function resetPreview() {
+        ++importVersion;
+        importToken = null;
+        backupConfirm.hidden = true;
+        backupResult.textContent = "";
+      }
+
+      function cancelImport() {
+        resetPreview();
+        backupFile.value = "";
+      }
+
+      async function importBackup(apply) {
+        const file = backupFile.files[0];
+        const mode = backupMode.value;
+        const confirm = apply ? importToken : undefined;
+        resetPreview();
+        const version = importVersion;
+        const controls = [backupFile, backupMode, backupPreview, backupCancel];
+        controls.forEach(control => control.disabled = true);
+        backupResult.textContent = apply ? "Importing…" : "Checking backup…";
+        try {
+          if (!file) throw new Error("Choose a JSON backup file first.");
+          const backup = JSON.parse(await file.text());
+          if (version !== importVersion) return;
+          const report = await fetchJson("/admin/api/import", {
+            method: "POST",
+            body: JSON.stringify({ mode, backup, confirm }),
+          });
+          if (version !== importVersion) return;
+          if (apply) {
+            backupFile.value = "";
+            backupResult.textContent = `Applied ${report.applied}. Skipped ${report.skipped}.`;
+            loadExportEntries();
+            return;
+          }
+          const counts = (label, row) =>
+            `${label} — ${row.new} new, ${row.identical} identical, ${row.conflicting} conflicting`;
+          backupResult.textContent = [
+            counts("Entries", report.entries),
+            counts("Weekly Reviews", report.weekly_reviews),
+            "Only new records will be added. Identical and conflicting records will be skipped.",
+            ...report.notes,
+          ].join("\n");
+          importToken = report.token;
+          backupConfirm.hidden = false;
+        } catch (err) {
+          if (version === importVersion) {
+            backupResult.textContent = err instanceof SyntaxError ? "Choose a valid JSON file." : err.message;
+          }
+        } finally {
+          controls.forEach(control => control.disabled = false);
+        }
+      }
+
+      backupFile.onchange = backupMode.onchange = resetPreview;
+      backupPreview.onclick = () => importBackup(false);
+      backupCancel.onclick = cancelImport;
+      backupConfirm.onclick = () => importBackup(true);
+
       function renderVaultState(vault) {
+        backupControls.hidden = vault.locked;
+        if (vault.locked) cancelImport();
         const stateKey = `${vault.enabled}:${vault.locked}:${vault.idle_lock_secs}`;
         const changed = stateKey !== lastVaultStateKey;
         lastVaultStateKey = stateKey;

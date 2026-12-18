@@ -100,7 +100,7 @@ pub fn save_entry_with_key(
     Ok(())
 }
 
-fn read_entry_file(path: &Path, key: Option<&VaultKey>) -> Option<Entry> {
+pub(crate) fn read_entry_file(path: &Path, key: Option<&VaultKey>) -> Option<Entry> {
     if !path.is_file() {
         return None;
     }
@@ -340,6 +340,23 @@ pub fn update_entry_with_key(
     }
 
     write_entry_atomically(&path, &entry, key)?;
+    Ok(Some(entry))
+}
+
+pub fn restore_entry(id: Uuid, dir: &Path, key: Option<&VaultKey>) -> io::Result<Option<Entry>> {
+    let Some((source, entry)) = locate_entry(id, &dir.join(".trash"), key) else {
+        return Ok(None);
+    };
+    if locate_entry(id, dir, key).is_some() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    // Publish the original bytes without replacing a file, even on Unix.
+    let target = dir.join(source.file_name().unwrap());
+    fs::hard_link(&source, &target)?;
+    if let Err(err) = fs::remove_file(source) {
+        fs::remove_file(target)?;
+        return Err(err);
+    }
     Ok(Some(entry))
 }
 

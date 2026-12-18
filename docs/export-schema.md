@@ -60,6 +60,14 @@ Saved Weekly Reviews are exported whether or not Weekly Review generation is cur
 
 Version 2 adds `weekly_review_count` and `weekly_reviews`. Entry objects are unchanged: `prompt` was already present.
 
+## Importing a backup
+
+On the destination laptop open Admin, unlock the journal if needed, and select **Import JSON backup**. Choose the bulk JSON file. **Restore** requires an empty journal. **Merge** adds missing records, keeps existing versions on ID or week conflicts, and skips Entries still in Trash. Preview shows counts and how source links will be handled. Cancel discards the preview. Confirm writes the new records using the destination encryption settings. Keep the original plaintext backup private.
+
+Journal Days are recalculated using local settings. A Weekly Review that refers to a conflicting Entry is skipped. When sources have changed or disappeared, the saved interpretation retains the original IDs and is marked outdated.
+
+The localhost endpoint accepts a JSON object with `mode` (`restore` or `merge`) and `backup` (the version 2 export). To apply the preview, repeat the request with its `token` as `confirm`. A changed plan requires another preview. Requests are limited to 128 MiB. The journal filesystem must support hard links for no-overwrite publication and interrupted import recovery.
+
 ## Bulk Markdown (`GET /export?format=markdown`)
 
 One document. Each Entry is rendered as a `#` heading followed by a metadata line and the sections `## Prompt` (only when the Entry has one), `## Summary`, `## Action Items` (only when there are any), and `## Transcript`. Entries are separated by `---`.

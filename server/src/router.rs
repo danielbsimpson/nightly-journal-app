@@ -165,6 +165,7 @@ pub fn build_app_with_state_clock_and_tls(
     tls: Option<Arc<TlsMaterial>>,
 ) -> io::Result<(Router, Arc<AppState>)> {
     initialize_journal_directories(&settings.journals_dir)?;
+    crate::backup::recover(&settings.journals_dir)?;
     let vault = Arc::new(JournalVault::load(
         &settings.journals_dir,
         settings.idle_lock_secs,
@@ -238,6 +239,8 @@ pub fn build_app_with_state_clock_and_tls(
     }
 
     let protected_api = Router::new()
+        .route("/trash", get(list_trash))
+        .route("/trash/{entry_id}/restore", post(restore_entry))
         .route("/prompts", get(list_prompts))
         .route("/tags", get(list_tags))
         .route("/insights", get(get_insights))
@@ -296,6 +299,10 @@ pub fn build_app_with_state_clock_and_tls(
     let admin_routes = Router::new()
         .route("/admin", get(serve_admin_ui))
         .route("/admin/", get(serve_admin_ui))
+        .route(
+            "/admin/api/import",
+            post(import_backup).layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
+        )
         .route("/admin/api/status", get(admin_status))
         .route("/admin/api/pairing-tokens", post(admin_create_pairing_token))
         .route("/admin/api/devices", get(admin_list_devices))
@@ -330,11 +337,70 @@ pub fn build_app_with_state_clock_and_tls(
         .merge(export_routes)
         .merge(admin_routes)
         .fallback(serve_pwa)
+        .layer(middleware::from_fn_with_state(
+            Arc::new(tokio::sync::RwLock::new(())),
+            journal_access,
+        ))
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(max_body))
         .with_state(Arc::clone(&state));
 
     Ok((router, state))
+}
+
+// A bulk publication must be invisible to readers and other writers until complete.
+async fn journal_access(
+    State(gate): State<Arc<tokio::sync::RwLock<()>>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    if matches!(path, "/admin/api/import" | "/admin/api/encryption/enable")
+        || path.starts_with("/trash/")
+    {
+        let _exclusive = gate.write().await;
+        next.run(req).await
+    } else if path.starts_with("/entries")
+        || path.starts_with("/weekly-reviews")
+        || matches!(
+            path,
+            "/trash"
+                | "/export"
+                | "/insights"
+                | "/tags"
+                | "/vault/unlock"
+                | "/admin/api/encryption/unlock"
+        )
+    {
+        let _shared = gate.read().await;
+        next.run(req).await
+    } else {
+        next.run(req).await
+    }
+}
+
+async fn import_backup(
+    State(state): State<Arc<AppState>>,
+    payload: Result<Json<crate::backup::Request>, JsonRejection>,
+) -> Result<Json<crate::backup::Report>, ApiError> {
+    let Json(request) = payload.map_err(map_json_rejection)?;
+    let key = resolve_vault_key(&state)?;
+    let report = crate::backup::import(
+        request,
+        &state.settings.journals_dir,
+        key.as_ref(),
+        state.settings.day_boundary_hour,
+        (state.clock)(),
+    )?;
+    if report.applied > 0 {
+        let mut index = state.index.write().unwrap_or_else(|e| e.into_inner());
+        if !state.vault.status((state.clock)()).0.locked {
+            index.rebuild_with_key(&state.settings.journals_dir, key.as_ref());
+        } else {
+            index.clear();
+        }
+    }
+    Ok(Json(report))
 }
 
 fn map_json_rejection(rejection: JsonRejection) -> ApiError {
@@ -781,6 +847,40 @@ async fn list_entries(
     Ok(Json(entries))
 }
 
+async fn list_trash(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<EntryMetadata>>, ApiError> {
+    let key = resolve_vault_key(&state)?;
+    let mut trash = EntryIndex::new();
+    trash.rebuild_with_key(&state.settings.journals_dir.join(".trash"), key.as_ref());
+    Ok(Json(trash.list_entries(
+        state.settings.day_boundary_hour,
+        None,
+        None,
+        None,
+    )))
+}
+
+async fn restore_entry(
+    State(state): State<Arc<AppState>>,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<Entry>, ApiError> {
+    let Path(id) = id.map_err(map_uuid_path_rejection)?;
+    let key = resolve_vault_key(&state)?;
+    let entry = crate::journal::restore_entry(id, &state.settings.journals_dir, key.as_ref())
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::AlreadyExists => ApiError::conflict("ENTRY_CONFLICT", "An Entry with this ID or filename already exists. The deleted Entry remains in Trash."),
+            _ => ApiError::internal("Could not restore the Entry. Check the journal folder and try again."),
+        })?.ok_or_else(|| ApiError::not_found("Entry not found in Trash."))?;
+    state
+        .index
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .upsert(&entry);
+    mark_entry_week_outdated(&state, &entry, key.as_ref());
+    Ok(Json(entry))
+}
+
 async fn list_tags(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
     let tags = state
         .index
@@ -790,14 +890,42 @@ async fn list_tags(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
     Json(tags)
 }
 
-async fn get_insights(State(state): State<Arc<AppState>>) -> Json<Insights> {
+#[derive(Deserialize)]
+struct InsightsQuery {
+    start: Option<NaiveDate>,
+    end: Option<NaiveDate>,
+    days: Option<u32>,
+}
+
+async fn get_insights(
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<InsightsQuery>, QueryRejection>,
+) -> Result<Json<Insights>, ApiError> {
+    let invalid = || {
+        ApiError::validation(vec![FieldError::new(
+            "range",
+            "Choose a positive day count or an inclusive start and end date in order.",
+        )])
+    };
+    let Query(params) = query.map_err(|_| invalid())?;
     let now = (state.clock)();
+    let today = journal_day_for(now, state.settings.day_boundary_hour);
+    let range = match (params.start, params.end, params.days) {
+        (None, None, None) => NaiveDate::MIN..=NaiveDate::MAX,
+        (Some(start), Some(end), None) if start <= end => start..=end,
+        (None, None, Some(days)) if days > 0 => {
+            today
+                .checked_sub_days(chrono::Days::new(u64::from(days - 1)))
+                .ok_or_else(invalid)?..=today
+        }
+        _ => return Err(invalid()),
+    };
     let insights = state
         .index
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .insights(state.settings.day_boundary_hour, now);
-    Json(insights)
+        .insights(state.settings.day_boundary_hour, now, range);
+    Ok(Json(insights))
 }
 
 async fn get_weekly_reviews_settings(

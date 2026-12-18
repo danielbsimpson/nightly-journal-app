@@ -35,7 +35,7 @@ The Draft lives in memory until you save it. Once saved, the verbatim **Transcri
 - **Local Root CA, HTTPS & mDNS `.local` discovery** — one-time iOS `.mobileconfig` Root CA trust for full HTTPS + microphone access over LAN, plus a manual Server URL override for Tailscale ([ADR-0006](./docs/adr/0006-full-featured-ios-pwa-with-qr-pairing.md))
 - **One-time QR pairing & instant revocation** — pair phones from localhost `/admin` with long-lived revocable `HttpOnly; Secure` cookies (and `Authorization: Bearer` support for future native clients)
 - **Opt-in passphrase encryption at rest** — Argon2id + XChaCha20-Poly1305 with RAM-only key material, slug-free `.enc` files, idle auto-lock, and OS sleep/suspend auto-lock ([ADR-0005](./docs/adr/0005-passphrase-encryption-without-recovery.md))
-- **Plain JSON storage & recoverable deletes** — unencrypted mode uses human-readable `YYYY-MM-DD_slug_ab12cd34.json` files ([ADR-0001](./docs/adr/0001-entry-filename-identity.md)); deleted Entries move to `journals/.trash/`
+- **Plain JSON storage & recoverable deletes** — unencrypted mode uses human-readable `YYYY-MM-DD_slug_ab12cd34.json` files ([ADR-0001](./docs/adr/0001-entry-filename-identity.md)); deleted Entries move to `journals/.trash/`. Open Trash on the Entries tab to restore one. The Journal Day calendar marks saved days and works alongside search, Mood and Tag filters.
 - **Portable plaintext export** — export from localhost in JSON, Markdown, ZIP, plain text, or PDF (Entries with their Prompts, plus saved Weekly Reviews; see [docs/export-schema.md](./docs/export-schema.md))
 - **Insights & opt-in Weekly Reviews** — Mood valence trends, frequent Tags, Streaks respecting `DAY_BOUNDARY_HOUR` ([ADR-0002](./docs/adr/0002-journal-day-boundary.md)), and Monday–Sunday model interpretations stored separately from Entries
 
@@ -185,7 +185,9 @@ The Mood vocabulary is deliberately **not** configurable — see [Mood vocabular
 | `/entries/{id}` | GET, PATCH, DELETE | Read full Entry, edit derived fields (never Transcript), or move to `.trash/` |
 | `/entries/{id}/reprocess` | POST | Re-run `llama-server` on a saved Entry's stored Transcript → returns a new unsaved Draft |
 | `/tags` | GET | Unique Tags ordered by frequency, then alphabetically |
-| `/insights` | GET | Aggregated Mood/Valence over time, frequent Tags, Streak, Entry & word counts |
+| `/trash`, `/trash/{id}/restore` | GET, POST | Browse deleted Entries and restore one without overwriting existing writing |
+| `/insights` | GET | Filter by inclusive Journal Days with `start` and `end` or recent `days`. Current Streak always uses the full journal. |
+| `/admin/api/import` | POST | Localhost-only [backup preview and confirmation](./docs/export-schema.md#importing-a-backup) |
 | `/weekly-reviews`, `/weekly-reviews/sync` | GET, POST | List Weekly Reviews and catch up completed Monday–Sunday weeks |
 | `/weekly-reviews/settings` | GET, PUT | Read or toggle opt-in Weekly Reviews |
 | `/weekly-reviews/{week_start}/regenerate`, `DELETE` | POST, DELETE | Regenerate (requires `confirmed: true`) or trash a Weekly Review |

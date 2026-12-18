@@ -225,7 +225,7 @@ impl EntryCreate {
 }
 
 /// Saved plaintext Entry matching the Python JSON schema 1:1.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Entry {
     pub id: Uuid,
     pub created_at: DateTime<Utc>,
@@ -413,7 +413,7 @@ pub struct EntryMetadata {
 }
 
 /// Full Entry returned by `GET /entries/{id}` and `PATCH /entries/{id}`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryDetail {
     #[serde(flatten)]
     pub entry: Entry,

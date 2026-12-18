@@ -351,6 +351,22 @@ function setOnlineStatus(isOnline) {
 }
 
 function clearSensitiveInMemoryState() {
+  ++state.latestEntriesRequestId;
+  ++insightsRequest;
+  insightsDates = null;
+  clearDate.hidden = true;
+  clearDate.textContent = "";
+  ++calendarRequest;
+  calendar.open = false;
+  days.replaceChildren();
+  month = null;
+  savedDays.clear();
+  archiveDates = null;
+  els.insightsBody.hidden = true;
+  els.insightsTagsList.replaceChildren();
+  ++trashRequest;
+  trash.open = false;
+  trashList.replaceChildren();
   state.entries = [];
   state.tags = [];
   state.insights = null;
@@ -731,7 +747,7 @@ function renderEntriesList() {
   els.entriesList.textContent = "";
 
   if (!state.entries.length) {
-    const hasFilters = Boolean(state.query || state.selectedMood || state.selectedTag);
+    const hasFilters = Boolean(archiveDates || state.query || state.selectedMood || state.selectedTag);
     els.entriesStatus.textContent = hasFilters
       ? "No entries match your filters."
       : "No entries yet.";
@@ -814,7 +830,126 @@ function loadEntriesNow() {
   return loadEntries();
 }
 
+const calendar = document.getElementById("calendar");
+const days = document.getElementById("days");
+const clearDate = document.getElementById("clear-date");
+let month = null;
+let savedDays = new Set();
+let calendarRequest = 0;
+let archiveDates = null;
+
+function renderCalendar() {
+  document.getElementById("month").textContent = month.toLocaleDateString(undefined, {
+    month: "long", year: "numeric", timeZone: "UTC",
+  });
+  days.replaceChildren();
+  for (const name of ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]) {
+    const label = document.createElement("span");
+    label.textContent = name;
+    days.append(label);
+  }
+  const date = new Date(month);
+  while (date.getUTCMonth() === month.getUTCMonth()) {
+    const day = date.toISOString().slice(0, 10);
+    const button = document.createElement("button");
+    button.dataset.day = day;
+    button.textContent = date.getUTCDate();
+    if (date.getUTCDate() === 1) button.style.gridColumnStart = (date.getUTCDay() + 6) % 7 + 1;
+    button.classList.toggle("saved", savedDays.has(day));
+    button.setAttribute("aria-label", day + (savedDays.has(day) ? ", has Entries" : ", empty"));
+    button.setAttribute("aria-pressed", String(archiveDates?.start === day && archiveDates.end === day));
+    button.onclick = () => {
+      archiveDates = { start: day, end: day };
+      loadEntriesNow();
+      renderCalendar();
+      days.querySelector(`[data-day="${day}"]`).focus();
+    };
+    days.append(button);
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+}
+
+async function loadCalendar() {
+  const request = ++calendarRequest;
+  if (!calendar.open) return;
+  try {
+    const entries = await apiFetch("/entries");
+    if (request !== calendarRequest) return;
+    savedDays = new Set(entries.map(entry => entry.journal_day));
+    const initial = entries[0]?.journal_day || state.insights?.current_journal_day || new Date().toISOString();
+    month ??= new Date(initial.slice(0, 7) + "-01");
+    renderCalendar();
+  } catch (err) {
+    if (request === calendarRequest) days.textContent = err.message;
+  }
+}
+
+calendar.ontoggle = loadCalendar;
+for (const [id, offset] of [["prev-month", -1], ["next-month", 1]]) {
+  document.getElementById(id).onclick = () => {
+    if (!month) return;
+    month.setUTCMonth(month.getUTCMonth() + offset);
+    renderCalendar();
+  };
+}
+clearDate.onclick = () => {
+  archiveDates = null;
+  if (month) renderCalendar();
+  loadEntriesNow();
+};
+
+const trash = document.getElementById("trash");
+const trashList = document.getElementById("trash-list");
+const trashStatus = document.getElementById("trash-status");
+let trashRequest = 0;
+
+async function loadTrash() {
+  const request = ++trashRequest;
+  trashList.replaceChildren();
+  if (!trash.open) return;
+  trashStatus.textContent = "Loading Trash…";
+  try {
+    const deleted = await apiFetch("/trash");
+    if (request !== trashRequest) return;
+    trashStatus.textContent = deleted.length ? "Deleted Entries" : "Trash is empty.";
+    for (const entry of deleted) {
+      const row = document.createElement("div");
+      row.className = "section-header";
+      const label = document.createElement("span");
+      label.textContent = entry.journal_day + " · " + entry.title;
+      const button = document.createElement("button");
+      button.className = "text-btn";
+      button.textContent = "Restore";
+      button.setAttribute("aria-label", "Restore " + entry.title);
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await apiFetch("/trash/" + entry.id + "/restore", { method: "POST" });
+          await refreshJournal();
+        } catch (err) {
+          if (request === trashRequest) trashStatus.textContent = err.message;
+          button.disabled = false;
+        }
+      };
+      row.append(label, button);
+      trashList.append(row);
+    }
+  } catch (err) {
+    if (request === trashRequest) trashStatus.textContent = err.message;
+  }
+}
+trash.addEventListener("toggle", loadTrash);
+
+function refreshJournal() {
+  return Promise.all([loadEntries(), loadCalendar(), loadTrash(), loadTags(), loadInsights(), loadWeeklyReviews()]);
+}
+
 async function loadEntries() {
+  clearDate.hidden = !archiveDates;
+  if (archiveDates) {
+    const { start, end } = archiveDates;
+    clearDate.textContent = (start === end ? start : start + " – " + end) + " · Clear date";
+  }
   const requestId = ++state.latestEntriesRequestId;
   const params = new URLSearchParams();
   if (state.query.trim()) params.set("q", state.query.trim());
@@ -826,7 +961,9 @@ async function loadEntries() {
     const entries = await apiFetch(`/entries${qs}`);
     // A newer query was issued while this one was in flight; its result wins.
     if (requestId !== state.latestEntriesRequestId) return;
-    state.entries = entries;
+    state.entries = archiveDates ? entries.filter(({ journal_day }) =>
+      journal_day >= archiveDates.start && journal_day <= archiveDates.end
+    ) : entries;
     renderEntriesList();
   } catch (err) {
     if (requestId !== state.latestEntriesRequestId) return;
@@ -1157,6 +1294,11 @@ function renderFrequentTags(tags) {
 
     btn.append(name, track, count);
     btn.addEventListener("click", () => {
+      archiveDates = insightsDates;
+      if (month) renderCalendar();
+      state.query = els.searchInput.value = "";
+      state.selectedMood = "";
+      renderMoodFilterBar();
       state.selectedTag = item.tag;
       renderTagFilterBar();
       closeEntryDetail();
@@ -1211,15 +1353,46 @@ function renderInsights(data) {
   }
 }
 
+const rangeSelect = document.getElementById("insights-range");
+const customRange = document.getElementById("custom-range");
+let insightsRequest = 0;
+let insightsDates = null;
+rangeSelect.onchange = customRange.onchange = () => {
+  customRange.hidden = rangeSelect.value !== "custom";
+  els.insightsBody.hidden = true;
+  loadInsights();
+};
+
 async function loadInsights() {
+  const request = ++insightsRequest;
+  const range = rangeSelect.value;
+  let start = document.getElementById("range-start").value;
+  let end = document.getElementById("range-end").value;
   try {
-    const data = await apiFetch("/insights");
+    let query = "";
+    if (range === "custom") {
+      if (!start || !end) throw new Error("Choose both Journal Days.");
+      if (start > end) throw new Error("The start must be on or before the end.");
+      query = `?start=${start}&end=${end}`;
+    } else if (range !== "all") {
+      query = "?days=" + range;
+    }
+    const data = await apiFetch("/insights" + query);
+    if (request !== insightsRequest) return;
+    if (range !== "custom" && range !== "all") {
+      end = data.current_journal_day;
+      const first = new Date(end);
+      first.setUTCDate(first.getUTCDate() + 1 - Number(range));
+      start = first.toISOString().slice(0, 10);
+    }
+    insightsDates = range === "all" ? null : { start, end };
     state.insights = data;
     els.insightsStatus.hidden = true;
     els.insightsStatus.textContent = "";
     els.insightsBody.hidden = false;
     renderInsights(data);
   } catch (err) {
+    if (request !== insightsRequest) return;
     if (!state.insights) {
       els.insightsBody.hidden = true;
     }
@@ -2026,7 +2199,7 @@ async function submitDraftForm(event) {
     });
     if (state.draftSession !== session) return;
     resetDraftSession();
-    await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
+    await refreshJournal();
     if (state.activeTab !== "record" || detailRequest !== selection || state.draftSession) return;
     switchTab("entries");
     await openEntryDetail(saved.id);
@@ -2223,7 +2396,7 @@ async function submitEditForm(event) {
       body: JSON.stringify(payload),
     });
     if (state.activeEntry === entry) renderEntryDetail(updated);
-    await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
+    await refreshJournal();
   } catch (err) {
     if (state.activeEntry !== entry) return;
     els.detailEditForm.inert = false;
@@ -2239,7 +2412,7 @@ async function confirmDeleteEntry() {
   try {
     await apiFetch(`/entries/${entry.id}`, { method: "DELETE" });
     if (state.activeEntry === entry) closeEntryDetail();
-    await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
+    await refreshJournal();
   } catch (err) {
     if (state.activeEntry !== entry) return;
     els.detailError.textContent = err.message || "Could not delete entry.";
@@ -2288,6 +2461,8 @@ function bindEvents() {
   els.clearFiltersBtn.addEventListener("click", () => {
     state.selectedMood = "";
     state.selectedTag = "";
+    archiveDates = null;
+    if (month) renderCalendar();
     els.searchInput.value = "";
     renderMoodFilterBar();
     renderTagFilterBar();
@@ -2394,6 +2569,11 @@ function bindEvents() {
 
   window.addEventListener("offline", () => setOnlineStatus(false));
   window.addEventListener("online", refreshAll);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.auth.authenticated && !state.vault.locked) {
+      refreshJournal();
+    }
+  });
 }
 
 async function refreshAll() {
@@ -2404,13 +2584,7 @@ async function refreshAll() {
   }
   const unlocked = await checkVaultStatus();
   if (!unlocked) return;
-  await Promise.all([
-    loadEntries(),
-    loadTags(),
-    loadPrompts(),
-    loadInsights(),
-    loadWeeklyReviews(),
-  ]);
+  await Promise.all([refreshJournal(), loadPrompts()]);
 }
 
 async function bootstrapAuthAndLoad() {
