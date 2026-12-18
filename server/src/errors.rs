@@ -106,7 +106,8 @@ impl ApiError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "TRANSCRIPTION_UNAVAILABLE",
-            message: "Transcription is unavailable. Start whisper-server and try again.".to_string(),
+            message: "Transcription is unavailable. Start whisper-server and try again."
+                .to_string(),
             retryable: true,
             fields: None,
         }

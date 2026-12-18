@@ -159,7 +159,10 @@ fn project_tray_menu_reflects_server_sidecars_vault_and_paired_devices() {
         paired_device_count: 2,
     };
     let model = project_tray_menu(&unlocked);
-    assert_eq!(model.server_label, "Server: Running (https://127.0.0.1:8443)");
+    assert_eq!(
+        model.server_label,
+        "Server: Running (https://127.0.0.1:8443)"
+    );
     assert_eq!(model.whisper_label, "Whisper (STT): Ready");
     assert_eq!(model.llama_label, "Llama (LLM): Starting…");
     assert_eq!(model.vault_label, "Journal: Unlocked");
@@ -231,7 +234,10 @@ async fn tray_controller_actions_open_urls_lock_journal_and_trigger_clean_shutdo
     );
 
     let initial = controller.menu_model();
-    assert_eq!(initial.server_label, "Server: Running (http://127.0.0.1:8123)");
+    assert_eq!(
+        initial.server_label,
+        "Server: Running (http://127.0.0.1:8123)"
+    );
     assert_eq!(initial.vault_label, "Journal: Unlocked");
     assert_eq!(initial.devices_label, "Paired Devices: 1");
     assert!(initial.can_lock_now);

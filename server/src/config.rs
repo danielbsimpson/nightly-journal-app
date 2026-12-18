@@ -183,9 +183,9 @@ impl Settings {
         if let Ok(val) = env::var("DAY_BOUNDARY_HOUR") {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
-                let parsed: u32 = trimmed
-                    .parse()
-                    .map_err(|_| format!("DAY_BOUNDARY_HOUR must be an integer 0..=23, got '{trimmed}'"))?;
+                let parsed: u32 = trimmed.parse().map_err(|_| {
+                    format!("DAY_BOUNDARY_HOUR must be an integer 0..=23, got '{trimmed}'")
+                })?;
                 if parsed > 23 {
                     return Err(format!("DAY_BOUNDARY_HOUR must be 0..=23, got {parsed}"));
                 }
@@ -216,9 +216,9 @@ impl Settings {
         if let Ok(val) = env::var("MAX_JSON_BODY_BYTES") {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
-                let parsed: usize = trimmed
-                    .parse()
-                    .map_err(|_| format!("MAX_JSON_BODY_BYTES must be a positive integer, got '{trimmed}'"))?;
+                let parsed: usize = trimmed.parse().map_err(|_| {
+                    format!("MAX_JSON_BODY_BYTES must be a positive integer, got '{trimmed}'")
+                })?;
                 if parsed == 0 {
                     return Err("MAX_JSON_BODY_BYTES must be at least 1".to_string());
                 }
@@ -230,7 +230,9 @@ impl Settings {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
                 let parsed: usize = trimmed.parse().map_err(|_| {
-                    format!("MAX_RECORDING_UPLOAD_BYTES must be a positive integer, got '{trimmed}'")
+                    format!(
+                        "MAX_RECORDING_UPLOAD_BYTES must be a positive integer, got '{trimmed}'"
+                    )
                 })?;
                 if parsed == 0 {
                     return Err("MAX_RECORDING_UPLOAD_BYTES must be at least 1".to_string());

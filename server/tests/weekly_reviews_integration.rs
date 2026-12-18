@@ -145,8 +145,11 @@ async fn settings_persist_and_disabled_sync_never_calls_llama() {
     );
 
     let now = local_utc(2026, 6, 15, 10, 0);
-    let app = build_app_with_clock(test_settings(&tmp, llama_url.clone()), Arc::new(move || now))
-        .unwrap();
+    let app = build_app_with_clock(
+        test_settings(&tmp, llama_url.clone()),
+        Arc::new(move || now),
+    )
+    .unwrap();
 
     // Default is disabled
     let resp = app
@@ -238,7 +241,8 @@ async fn settings_persist_and_disabled_sync_never_calls_llama() {
 }
 
 #[tokio::test]
-async fn sync_generates_completed_weeks_respecting_day_boundary_and_never_affects_entries_or_streaks() {
+async fn sync_generates_completed_weeks_respecting_day_boundary_and_never_affects_entries_or_streaks()
+ {
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_clone = Arc::clone(&calls);
     let llama_router = Router::new().route(
@@ -291,8 +295,7 @@ async fn sync_generates_completed_weeks_respecting_day_boundary_and_never_affect
 
     // Current time: Mon 2026-06-15 21:00 -> 2026-06-08..2026-06-14 is completed; 2026-06-15..2026-06-21 is NOT.
     let now = local_utc(2026, 6, 15, 21, 0);
-    let app =
-        build_app_with_clock(test_settings(&tmp, llama_url), Arc::new(move || now)).unwrap();
+    let app = build_app_with_clock(test_settings(&tmp, llama_url), Arc::new(move || now)).unwrap();
 
     // Enable Weekly Reviews
     let _ = app
@@ -562,7 +565,8 @@ async fn editing_entry_marks_review_outdated_and_regenerate_refreshes_or_reports
 }
 
 #[tokio::test]
-async fn delete_review_trashes_file_and_prevents_auto_regeneration_and_unavailable_llama_is_handled() {
+async fn delete_review_trashes_file_and_prevents_auto_regeneration_and_unavailable_llama_is_handled()
+ {
     let llama_router = Router::new().route(
         "/v1/chat/completions",
         post(|| async {
@@ -588,8 +592,7 @@ async fn delete_review_trashes_file_and_prevents_auto_regeneration_and_unavailab
     );
 
     let now = local_utc(2026, 6, 16, 10, 0);
-    let app =
-        build_app_with_clock(test_settings(&tmp, llama_url), Arc::new(move || now)).unwrap();
+    let app = build_app_with_clock(test_settings(&tmp, llama_url), Arc::new(move || now)).unwrap();
 
     // Enable and sync
     let _ = app

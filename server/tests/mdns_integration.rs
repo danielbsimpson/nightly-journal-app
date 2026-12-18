@@ -62,7 +62,10 @@ fn mdns_advertiser_trait_registers_and_cleanly_shuts_down() {
         MdnsServiceConfig::new("nightly-journal.local", "Nightly Journal", 8000, true).unwrap();
     let registration = advertiser.advertise(&config).unwrap();
     assert_eq!(registered.lock().unwrap().len(), 1);
-    assert_eq!(registered.lock().unwrap()[0].hostname(), "nightly-journal.local");
+    assert_eq!(
+        registered.lock().unwrap()[0].hostname(),
+        "nightly-journal.local"
+    );
     assert!(unregistered.lock().unwrap().is_empty());
 
     registration.shutdown();

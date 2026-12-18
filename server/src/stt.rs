@@ -184,11 +184,7 @@ fn extract_duration(resp: &WhisperInferenceResponse) -> Option<f64> {
         .filter_map(|s| s.end.or_else(|| s.t1.map(|cs| cs / 100.0)))
         .filter(|v| v.is_finite() && *v > 0.0)
         .fold(0.0_f64, f64::max);
-    if max_end > 0.0 {
-        Some(max_end)
-    } else {
-        None
-    }
+    if max_end > 0.0 { Some(max_end) } else { None }
 }
 
 fn sanitize_recording_filename(filename: Option<&str>) -> String {

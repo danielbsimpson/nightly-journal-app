@@ -72,7 +72,8 @@ async fn https_request(
     let mut tls_stream = connector.connect(server_name, stream).await.unwrap();
 
     let payload = body.unwrap_or("");
-    let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n");
+    let mut raw =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n");
     for (k, v) in extra_headers {
         raw.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -112,8 +113,7 @@ async fn https_request(
     }
 
     let is_chunked = headers.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case("transfer-encoding")
-            && v.to_ascii_lowercase().contains("chunked")
+        k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
     });
     let body = if is_chunked {
         decode_chunked_bytes(body_raw)
@@ -656,7 +656,11 @@ async fn https_opt_in_encryption_migration_locked_423_phone_unlock_idle_lock_and
     )
     .await;
     assert_eq!(single_txt.status, 200);
-    assert!(single_txt.text().contains("This is my private verbatim transcript."));
+    assert!(
+        single_txt
+            .text()
+            .contains("This is my private verbatim transcript.")
+    );
 
     let single_pdf = https_request(
         &connector,

@@ -39,7 +39,12 @@ async fn health_and_prompts_return_expected_contracts() {
 
     let health_resp = app
         .clone()
-        .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(health_resp.status(), StatusCode::OK);
@@ -50,7 +55,12 @@ async fn health_and_prompts_return_expected_contracts() {
     assert_eq!(health["processing"]["ready"], false);
 
     let prompts_resp = app
-        .oneshot(Request::builder().uri("/prompts").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/prompts")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(prompts_resp.status(), StatusCode::OK);
@@ -342,7 +352,12 @@ async fn list_entries_filters_by_query_mood_tag_and_lists_tags_from_in_memory_in
     // Unfiltered: newest-first
     let resp = app
         .clone()
-        .oneshot(Request::builder().uri("/entries").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/entries")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -595,7 +610,12 @@ async fn delete_entry_moves_file_to_trash_and_removes_from_index() {
     // Entry is gone from index and GET /entries/{id}
     let list = response_json(
         app.clone()
-            .oneshot(Request::builder().uri("/entries").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/entries")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
@@ -661,7 +681,12 @@ async fn embedded_ios_pwa_assets_manifest_and_icons_are_served() {
     ] {
         let icon_resp = app
             .clone()
-            .oneshot(Request::builder().uri(icon_path).body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri(icon_path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(icon_resp.status(), StatusCode::OK, "missing {icon_path}");
@@ -698,7 +723,12 @@ async fn embedded_ios_pwa_assets_manifest_and_icons_are_served() {
 
     // ES module entrypoint
     let js_resp = app
-        .oneshot(Request::builder().uri("/app.js").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/app.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(js_resp.status(), StatusCode::OK);

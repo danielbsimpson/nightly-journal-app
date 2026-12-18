@@ -92,7 +92,11 @@ pub fn group_entries_by_week(
     day_boundary_hour: u32,
 ) -> BTreeMap<NaiveDate, Vec<(NaiveDate, Entry)>> {
     let mut chronological: Vec<Entry> = entries.to_vec();
-    chronological.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    chronological.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     let mut grouped: BTreeMap<NaiveDate, Vec<(NaiveDate, Entry)>> = BTreeMap::new();
     for entry in chronological {
@@ -197,14 +201,20 @@ fn load_state(journals_dir: &Path) -> PersistedState {
     let contents = match fs::read_to_string(&path) {
         Ok(c) => c,
         Err(err) => {
-            warn!("Ignoring unreadable Weekly Review state file {}: {err}", path.display());
+            warn!(
+                "Ignoring unreadable Weekly Review state file {}: {err}",
+                path.display()
+            );
             return PersistedState::default();
         }
     };
     let mut parsed: PersistedState = match serde_json::from_str(&contents) {
         Ok(s) => s,
         Err(err) => {
-            warn!("Ignoring invalid Weekly Review state file {}: {err}", path.display());
+            warn!(
+                "Ignoring invalid Weekly Review state file {}: {err}",
+                path.display()
+            );
             return PersistedState::default();
         }
     };
@@ -262,21 +272,30 @@ fn read_review_file(path: &Path, key: Option<&VaultKey>) -> Option<WeeklyReview>
             let raw_bytes = match fs::read(path) {
                 Ok(b) => b,
                 Err(err) => {
-                    warn!("Skipping unreadable encrypted Weekly Review file {}: {err}", path.display());
+                    warn!(
+                        "Skipping unreadable encrypted Weekly Review file {}: {err}",
+                        path.display()
+                    );
                     return None;
                 }
             };
             let decrypted = match vault_key.decrypt_bytes(&raw_bytes, WEEKLY_REVIEW_AAD) {
                 Ok(plain) => plain,
                 Err(err) => {
-                    warn!("Skipping undecryptable Weekly Review file {}: {err}", path.display());
+                    warn!(
+                        "Skipping undecryptable Weekly Review file {}: {err}",
+                        path.display()
+                    );
                     return None;
                 }
             };
             match String::from_utf8(decrypted) {
                 Ok(text) => text,
                 Err(err) => {
-                    warn!("Skipping non-UTF8 Weekly Review file {}: {err}", path.display());
+                    warn!(
+                        "Skipping non-UTF8 Weekly Review file {}: {err}",
+                        path.display()
+                    );
                     return None;
                 }
             }
@@ -284,7 +303,10 @@ fn read_review_file(path: &Path, key: Option<&VaultKey>) -> Option<WeeklyReview>
         None => match fs::read_to_string(path) {
             Ok(c) => c,
             Err(err) => {
-                warn!("Skipping unreadable Weekly Review file {}: {err}", path.display());
+                warn!(
+                    "Skipping unreadable Weekly Review file {}: {err}",
+                    path.display()
+                );
                 return None;
             }
         },
@@ -303,7 +325,10 @@ fn read_review_file(path: &Path, key: Option<&VaultKey>) -> Option<WeeklyReview>
             }
         },
         Err(err) => {
-            warn!("Skipping invalid Weekly Review file {}: {err}", path.display());
+            warn!(
+                "Skipping invalid Weekly Review file {}: {err}",
+                path.display()
+            );
             None
         }
     }
@@ -586,7 +611,8 @@ pub async fn sync_completed_weeks_with_key(
         }
     }
 
-    let reviews = list_reviews_with_key(journals_dir, entries, settings.day_boundary_hour, now, key);
+    let reviews =
+        list_reviews_with_key(journals_dir, entries, settings.day_boundary_hour, now, key);
     WeeklyReviewSyncResponse {
         enabled: true,
         generated_weeks,
@@ -616,10 +642,7 @@ pub async fn regenerate_review_with_key(
 ) -> Result<WeeklyReview, RegenerateError> {
     let week_end = week_end_for(week_start).map_err(|_| RegenerateError::InvalidWeekStart)?;
     let grouped = group_entries_by_week(entries, settings.day_boundary_hour);
-    let week_entries = grouped
-        .get(&week_start)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let week_entries = grouped.get(&week_start).map(Vec::as_slice).unwrap_or(&[]);
     if week_entries.is_empty() {
         return Err(RegenerateError::NoSourceEntries);
     }
@@ -648,7 +671,10 @@ fn unique_trash_destination(trash_dir: &Path, filename: &str) -> PathBuf {
     }
 
     let path = Path::new(filename);
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("review");
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("review");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("json");
     let mut counter = 1u32;
     loop {
@@ -682,7 +708,9 @@ pub fn delete_review_with_key(
     let filename = source_path
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid Weekly Review filename"))?;
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Invalid Weekly Review filename")
+        })?;
     let destination = unique_trash_destination(&root.join(".trash"), filename);
 
     if let Err(rename_err) = fs::rename(&source_path, &destination) {

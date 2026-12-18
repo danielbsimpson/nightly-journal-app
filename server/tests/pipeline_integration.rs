@@ -72,7 +72,8 @@ fn unreachable_url() -> String {
 
 #[tokio::test]
 async fn health_reports_transcription_and_processing_independently() {
-    let whisper_router = Router::new().route("/health", get(|| async { Json(json!({"status": "ok"})) }));
+    let whisper_router =
+        Router::new().route("/health", get(|| async { Json(json!({"status": "ok"})) }));
     let (whisper_url, whisper_handle) = spawn_mock_server(whisper_router).await;
 
     let tmp = TempDir::new().unwrap();
@@ -87,7 +88,12 @@ async fn health_reports_transcription_and_processing_independently() {
     // Whisper up, llama down -> degraded, transcription ready, processing not ready (ADR-0003)
     let resp = app
         .clone()
-        .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -97,13 +103,16 @@ async fn health_reports_transcription_and_processing_independently() {
     assert_eq!(body["processing"]["ready"], false);
 
     // Now start both whisper and llama mocks -> ready
-    let llama_router = Router::new().route("/health", get(|| async { Json(json!({"status": "ok"})) }));
+    let llama_router =
+        Router::new().route("/health", get(|| async { Json(json!({"status": "ok"})) }));
     let (llama_url, llama_handle) = spawn_mock_server(llama_router).await;
     let mut both_settings = Settings::default();
     both_settings.journals_dir = tmp.path().to_path_buf();
     both_settings.whisper_server_url = format!(
         "http://{}",
-        both_settings.whisper_server_url.trim_start_matches("http://")
+        both_settings
+            .whisper_server_url
+            .trim_start_matches("http://")
     );
     // Reuse running whisper mock URL via fresh settings
     let (whisper2_url, whisper2_handle) = spawn_mock_server(
@@ -116,7 +125,12 @@ async fn health_reports_transcription_and_processing_independently() {
 
     let app2 = build_app(both_settings).unwrap();
     let resp2 = app2
-        .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp2.status(), StatusCode::OK);
@@ -162,7 +176,10 @@ async fn transcribe_returns_transcript_and_duration_and_persists_no_audio() {
     let app = build_app(settings).unwrap();
     let resp = app
         .clone()
-        .oneshot(multipart_audio_request("night.webm", b"fake-webm-audio-bytes"))
+        .oneshot(multipart_audio_request(
+            "night.webm",
+            b"fake-webm-audio-bytes",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -179,7 +196,10 @@ async fn transcribe_returns_transcript_and_duration_and_persists_no_audio() {
         .filter_map(|e| e.ok())
         .filter(|e| e.path().is_file())
         .collect();
-    assert!(files.is_empty(), "No recording files should be persisted on disk");
+    assert!(
+        files.is_empty(),
+        "No recording files should be persisted on disk"
+    );
 
     // Empty upload rejected with 422
     let empty_resp = app
@@ -326,8 +346,15 @@ async fn process_generates_draft_repairs_invalid_output_and_handles_reprocess() 
     assert_eq!(draft["title"], "Quiet Walk by the River");
     assert_eq!(draft["mood"], "grateful");
     assert_eq!(draft["tags"], json!(["walk", "river", "evening"]));
-    assert_eq!(draft["action_items"], json!(["Pack rain jacket for tomorrow"]));
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "expected 1 initial + 1 repair call");
+    assert_eq!(
+        draft["action_items"],
+        json!(["Pack rain jacket for tomorrow"])
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "expected 1 initial + 1 repair call"
+    );
 
     // Verify existing_tags and prompt were included in the user prompt
     {

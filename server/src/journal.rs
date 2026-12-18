@@ -13,9 +13,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::models::{Entry, ValidatedEntryUpdate};
-use crate::vault::{
-    ENCRYPTION_CONFIG_FILENAME, ENTRY_AAD, VaultKey, encrypted_entry_filename,
-};
+use crate::vault::{ENCRYPTION_CONFIG_FILENAME, ENTRY_AAD, VaultKey, encrypted_entry_filename};
 
 /// Create `journals_dir` and `journals_dir/.trash` if they do not exist.
 pub fn initialize_journal_directories(journals_dir: &Path) -> io::Result<()> {
@@ -111,21 +109,33 @@ fn read_entry_file(path: &Path, key: Option<&VaultKey>) -> Option<Entry> {
             let raw_bytes = match fs::read(path) {
                 Ok(b) => b,
                 Err(err) => {
-                    warn!("Skipping unreadable encrypted Entry file {}: {}", path.display(), err);
+                    warn!(
+                        "Skipping unreadable encrypted Entry file {}: {}",
+                        path.display(),
+                        err
+                    );
                     return None;
                 }
             };
             let decrypted = match vault_key.decrypt_bytes(&raw_bytes, ENTRY_AAD) {
                 Ok(plain) => plain,
                 Err(err) => {
-                    warn!("Skipping undecryptable Entry file {}: {}", path.display(), err);
+                    warn!(
+                        "Skipping undecryptable Entry file {}: {}",
+                        path.display(),
+                        err
+                    );
                     return None;
                 }
             };
             match String::from_utf8(decrypted) {
                 Ok(text) => text,
                 Err(err) => {
-                    warn!("Skipping non-UTF8 decrypted Entry file {}: {}", path.display(), err);
+                    warn!(
+                        "Skipping non-UTF8 decrypted Entry file {}: {}",
+                        path.display(),
+                        err
+                    );
                     return None;
                 }
             }
@@ -253,10 +263,7 @@ fn write_entry_atomically(path: &Path, entry: &Entry, key: Option<&VaultKey>) ->
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Entry path has no parent"))?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("entry");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("entry");
     let tmp_name = format!(".{stem}.{}.tmp", Uuid::new_v4().simple());
     let tmp_path = parent.join(tmp_name);
 

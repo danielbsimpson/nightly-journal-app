@@ -95,8 +95,15 @@ pub async fn process_transcript(
         json!({ "role": "user", "content": build_user_prompt(transcript, existing_tags, prompt) }),
     ];
 
-    let first_content =
-        complete_chat(client, settings, &messages, deadline, "draft", draft_json_schema()).await?;
+    let first_content = complete_chat(
+        client,
+        settings,
+        &messages,
+        deadline,
+        "draft",
+        draft_json_schema(),
+    )
+    .await?;
     match parse_and_validate_draft(&first_content) {
         Ok(draft) => Ok(draft),
         Err(first_err) => {

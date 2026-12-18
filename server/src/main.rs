@@ -98,7 +98,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sleep_subscription = match wire_sleep_lock(&OsSleepObserver::new(), Arc::clone(&state)) {
         Ok(sub) => Some(sub),
         Err(err) => {
-            warn!("OS sleep/suspend lock observer unavailable ({err}); relying on wall-clock jump fallback.");
+            warn!(
+                "OS sleep/suspend lock observer unavailable ({err}); relying on wall-clock jump fallback."
+            );
             None
         }
     };
@@ -167,11 +169,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::new(SystemBrowserOpener),
             shutdown_tx.clone(),
         ));
-        if let Err(err) = run_tray_event_loop(
-            controller,
-            shutdown_rx.clone(),
-            runtime.handle().clone(),
-        ) {
+        if let Err(err) =
+            run_tray_event_loop(controller, shutdown_rx.clone(), runtime.handle().clone())
+        {
             warn!("Native system tray unavailable ({err}); continuing in headless mode.");
             runtime.block_on(wait_for_shutdown(shutdown_rx.clone()));
         }

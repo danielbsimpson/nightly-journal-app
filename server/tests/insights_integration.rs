@@ -82,7 +82,12 @@ async fn insights_returns_zeroed_aggregates_for_empty_journal() {
     let app = build_app_with_clock(test_settings(&tmp, 4), Arc::new(move || now)).unwrap();
 
     let resp = app
-        .oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/insights")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
 
@@ -134,7 +139,12 @@ async fn insights_aggregates_mood_valence_tags_and_word_counts() {
 
     let app = build_app_with_clock(test_settings(&tmp, 4), Arc::new(move || now)).unwrap();
     let resp = app
-        .oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/insights")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
 
@@ -241,7 +251,12 @@ async fn streak_preserves_yesterday_until_current_journal_day_ends() {
     // Current Journal Day (June 15) has not ended unwritten yet -> streak stays 2.
     let morning = response_json(
         app.clone()
-            .oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/insights")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
@@ -253,7 +268,12 @@ async fn streak_preserves_yesterday_until_current_journal_day_ends() {
     *clock_state.write().unwrap() = local_utc(2026, 6, 16, 3, 30);
     let before_boundary = response_json(
         app.clone()
-            .oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/insights")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
@@ -264,9 +284,14 @@ async fn streak_preserves_yesterday_until_current_journal_day_ends() {
     // Once 04:00 on June 16 passes, June 15 ended unwritten -> streak resets to 0.
     *clock_state.write().unwrap() = local_utc(2026, 6, 16, 4, 0);
     let after_boundary = response_json(
-        app.oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
-            .await
-            .unwrap(),
+        app.oneshot(
+            Request::builder()
+                .uri("/insights")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap(),
     )
     .await;
     assert_eq!(after_boundary["current_journal_day"], "2026-06-16");
@@ -298,9 +323,14 @@ async fn streak_counts_only_consecutive_days_after_a_gap() {
 
     let app = build_app_with_clock(test_settings(&tmp, 4), Arc::new(move || now)).unwrap();
     let body = response_json(
-        app.oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
-            .await
-            .unwrap(),
+        app.oneshot(
+            Request::builder()
+                .uri("/insights")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap(),
     )
     .await;
     assert_eq!(body["current_streak"], 1);
@@ -326,14 +356,24 @@ async fn insights_journal_day_boundary_matches_entry_browsing_for_post_midnight_
     let entries_4am = response_json(
         app_4am
             .clone()
-            .oneshot(Request::builder().uri("/entries").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/entries")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
     .await;
     let insights_4am = response_json(
         app_4am
-            .oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/insights")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
@@ -355,14 +395,24 @@ async fn insights_journal_day_boundary_matches_entry_browsing_for_post_midnight_
     let entries_midnight = response_json(
         app_midnight
             .clone()
-            .oneshot(Request::builder().uri("/entries").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/entries")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
     .await;
     let insights_midnight = response_json(
         app_midnight
-            .oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/insights")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
@@ -406,7 +456,12 @@ async fn insights_updates_live_on_create_edit_and_delete() {
 
     let after_create = response_json(
         app.clone()
-            .oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/insights")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
@@ -433,7 +488,12 @@ async fn insights_updates_live_on_create_edit_and_delete() {
 
     let after_edit = response_json(
         app.clone()
-            .oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/insights")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap(),
     )
@@ -464,9 +524,14 @@ async fn insights_updates_live_on_create_edit_and_delete() {
     assert_eq!(del_resp.status(), StatusCode::OK);
 
     let after_delete = response_json(
-        app.oneshot(Request::builder().uri("/insights").body(Body::empty()).unwrap())
-            .await
-            .unwrap(),
+        app.oneshot(
+            Request::builder()
+                .uri("/insights")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap(),
     )
     .await;
     assert_eq!(after_delete["total_entries"], 0);

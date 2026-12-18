@@ -584,7 +584,10 @@ fn validate_non_blank_strings(
     for item in items {
         let stripped = item.trim().to_string();
         if stripped.is_empty() {
-            errors.push(FieldError::new(field, format!("{field} must not be blank.")));
+            errors.push(FieldError::new(
+                field,
+                format!("{field} must not be blank."),
+            ));
         } else if stripped.chars().count() > max_chars {
             errors.push(FieldError::new(
                 field,

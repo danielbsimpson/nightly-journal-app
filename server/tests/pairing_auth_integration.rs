@@ -71,7 +71,8 @@ async fn https_request(
     let mut tls_stream = connector.connect(server_name, stream).await.unwrap();
 
     let payload = body.unwrap_or("");
-    let mut raw = format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n");
+    let mut raw =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n");
     for (k, v) in extra_headers {
         raw.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -107,9 +108,9 @@ async fn https_request(
         }
     }
 
-    let is_chunked = headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked"));
+    let is_chunked = headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
+    });
     let body = if is_chunked {
         decode_chunked_body(body_raw)
     } else {
@@ -204,7 +205,10 @@ async fn https_qr_pairing_one_time_use_cookie_bearer_auth_and_immediate_revocati
     )
     .await;
     assert_eq!(admin_status.status, 200);
-    assert_eq!(admin_status.json()["mdns_hostname"], "nightly-journal.local");
+    assert_eq!(
+        admin_status.json()["mdns_hostname"],
+        "nightly-journal.local"
+    );
 
     // 2. Remote/LAN clients cannot access localhost-only admin routes
     for (method, path) in [
@@ -304,7 +308,10 @@ async fn https_qr_pairing_one_time_use_cookie_bearer_auth_and_immediate_revocati
     let pairing_token = token_json["token"].as_str().unwrap().to_string();
     let pairing_url = token_json["pairing_url"].as_str().unwrap();
     let qr_svg = token_json["qr_svg"].as_str().unwrap();
-    assert!(pairing_url.contains(&format!("https://nightly-journal.local:{}/?pair={pairing_token}", addr.port())));
+    assert!(pairing_url.contains(&format!(
+        "https://nightly-journal.local:{}/?pair={pairing_token}",
+        addr.port()
+    )));
     assert!(qr_svg.starts_with("<svg "));
 
     // 5. LAN client exchanges the pairing token -> receives HttpOnly; Secure; SameSite=Strict cookie + Bearer token
@@ -337,7 +344,8 @@ async fn https_qr_pairing_one_time_use_cookie_bearer_auth_and_immediate_revocati
     assert!(cookie_header.starts_with(&format!("nj_device_session={device_token};")));
 
     // Device token must be stored hashed on disk, never in plaintext
-    let persisted_devices = fs::read_to_string(journals_dir.join(".auth").join("devices.json")).unwrap();
+    let persisted_devices =
+        fs::read_to_string(journals_dir.join(".auth").join("devices.json")).unwrap();
     assert!(!persisted_devices.contains(&device_token));
     assert!(persisted_devices.contains(&hash_token(&device_token)));
 
@@ -436,7 +444,11 @@ async fn https_qr_pairing_one_time_use_cookie_bearer_auth_and_immediate_revocati
     assert_eq!(devices[0]["id"], device_id);
     assert_eq!(devices[0]["label"], "Daniel's iPhone");
     let paired_at: DateTime<Utc> = devices[0]["paired_at"].as_str().unwrap().parse().unwrap();
-    let last_seen_at: DateTime<Utc> = devices[0]["last_seen_at"].as_str().unwrap().parse().unwrap();
+    let last_seen_at: DateTime<Utc> = devices[0]["last_seen_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(last_seen_at > paired_at);
 
     // LAN client cannot revoke even with a valid device session
@@ -480,7 +492,10 @@ async fn https_qr_pairing_one_time_use_cookie_bearer_auth_and_immediate_revocati
     )
     .await;
     assert_eq!(revoked_cookie.status, 401);
-    assert_eq!(revoked_cookie.json()["error"]["code"], "DEVICE_UNAUTHORIZED");
+    assert_eq!(
+        revoked_cookie.json()["error"]["code"],
+        "DEVICE_UNAUTHORIZED"
+    );
 
     let revoked_bearer = https_request(
         &connector,
@@ -494,7 +509,10 @@ async fn https_qr_pairing_one_time_use_cookie_bearer_auth_and_immediate_revocati
     )
     .await;
     assert_eq!(revoked_bearer.status, 401);
-    assert_eq!(revoked_bearer.json()["error"]["code"], "DEVICE_UNAUTHORIZED");
+    assert_eq!(
+        revoked_bearer.json()["error"]["code"],
+        "DEVICE_UNAUTHORIZED"
+    );
 
     let revoked_session = https_request(
         &connector,
@@ -523,7 +541,12 @@ async fn https_qr_pairing_one_time_use_cookie_bearer_auth_and_immediate_revocati
     )
     .await;
     assert_eq!(devices_after.status, 200);
-    assert!(devices_after.json()["devices"].as_array().unwrap().is_empty());
+    assert!(
+        devices_after.json()["devices"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     let _ = shutdown_tx.send(());
     server_task.await.unwrap().unwrap();

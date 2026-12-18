@@ -98,9 +98,7 @@ fn subscribe_os_sleep(on_sleep: SleepCallback) -> io::Result<SleepSubscription> 
         DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerRegisterSuspendResumeNotification,
         PowerUnregisterSuspendResumeNotification,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DEVICE_NOTIFY_CALLBACK, PBT_APMSUSPEND,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMSUSPEND};
 
     unsafe extern "system" fn power_callback(
         context: *const c_void,
@@ -254,9 +252,7 @@ fn subscribe_os_sleep(on_sleep: SleepCallback) -> io::Result<SleepSubscription> 
                 unsafe {
                     drop(Box::from_raw(ctx_ptr));
                 }
-                let _ = ready_tx.send(Err(io::Error::other(
-                    "IORegisterForSystemPower failed",
-                )));
+                let _ = ready_tx.send(Err(io::Error::other("IORegisterForSystemPower failed")));
                 return;
             }
 

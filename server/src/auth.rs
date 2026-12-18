@@ -207,11 +207,7 @@ impl DeviceAuthStore {
     }
 
     /// Authenticate a raw device token (from cookie or Bearer header), updating `last_seen_at`.
-    pub fn authenticate(
-        &self,
-        raw_token: &str,
-        now: DateTime<Utc>,
-    ) -> Option<PairedDeviceSummary> {
+    pub fn authenticate(&self, raw_token: &str, now: DateTime<Utc>) -> Option<PairedDeviceSummary> {
         let trimmed = raw_token.trim();
         if trimmed.is_empty() {
             return None;
@@ -301,10 +297,7 @@ fn constant_time_eq_hex(a: &str, b: &str) -> bool {
 }
 
 fn sanitize_optional_label(raw: &str) -> Option<String> {
-    let collapsed: String = raw
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed.trim();
     if trimmed.is_empty() {
         return None;

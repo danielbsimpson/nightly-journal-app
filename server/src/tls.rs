@@ -215,7 +215,9 @@ impl TlsMaterial {
             .map_err(|err| io::Error::other(format!("Failed to configure TLS versions: {err}")))?
             .with_no_client_auth()
             .with_single_cert(cert_chain, private_key)
-            .map_err(|err| io::Error::other(format!("Failed to configure TLS cert chain: {err}")))?;
+            .map_err(|err| {
+                io::Error::other(format!("Failed to configure TLS cert chain: {err}"))
+            })?;
 
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Arc::new(config))
@@ -346,9 +348,9 @@ fn generate_leaf_cert(
         .map_err(|err| io::Error::other(format!("Failed to load Root CA private key: {err}")))?;
     let ca_params = CertificateParams::from_ca_cert_pem(ca_cert_pem)
         .map_err(|err| io::Error::other(format!("Failed to parse Root CA certificate: {err}")))?;
-    let ca_cert = ca_params.self_signed(&ca_key).map_err(|err| {
-        io::Error::other(format!("Failed to reconstruct Root CA signer: {err}"))
-    })?;
+    let ca_cert = ca_params
+        .self_signed(&ca_key)
+        .map_err(|err| io::Error::other(format!("Failed to reconstruct Root CA signer: {err}")))?;
 
     let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
         .map_err(|err| io::Error::other(format!("Failed to generate leaf key pair: {err}")))?;

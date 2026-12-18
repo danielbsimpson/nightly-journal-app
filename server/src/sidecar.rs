@@ -168,11 +168,7 @@ impl SidecarSupervisor {
                 &self.whisper.config,
                 self.timing.health_timeout,
             ),
-            probe_http_health(
-                &self.client,
-                &self.llama.config,
-                self.timing.health_timeout,
-            ),
+            probe_http_health(&self.client, &self.llama.config, self.timing.health_timeout,),
         );
 
         update_cached_readiness(&self.whisper.status, transcription);
@@ -393,7 +389,10 @@ fn compute_backoff(initial: Duration, max: Duration, attempt: u32) -> Duration {
     initial.saturating_mul(multiplier).min(max)
 }
 
-async fn wait_backoff_or_shutdown(delay: Duration, shutdown_rx: &mut watch::Receiver<bool>) -> bool {
+async fn wait_backoff_or_shutdown(
+    delay: Duration,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> bool {
     tokio::select! {
         _ = tokio::time::sleep(delay) => *shutdown_rx.borrow(),
         changed = shutdown_rx.changed() => changed.is_err() || *shutdown_rx.borrow(),

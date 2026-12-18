@@ -97,7 +97,9 @@ impl VaultKey {
     pub fn decrypt_bytes(&self, blob: &[u8], aad: &[u8]) -> Result<Vec<u8>, VaultError> {
         let header_len = ENCRYPTED_MAGIC.len() + NONCE_LEN;
         if blob.len() <= header_len || &blob[..ENCRYPTED_MAGIC.len()] != ENCRYPTED_MAGIC {
-            return Err(VaultError::Crypto("Invalid encrypted file header.".to_string()));
+            return Err(VaultError::Crypto(
+                "Invalid encrypted file header.".to_string(),
+            ));
         }
         let nonce = XNonce::from_slice(&blob[ENCRYPTED_MAGIC.len()..header_len]);
         let ciphertext = &blob[header_len..];
@@ -428,12 +430,8 @@ impl JournalVault {
                 })?;
                 let target_name = encrypted_entry_filename(&entry);
                 let final_path = self.journals_dir.join(target_name);
-                let tmp_path = stage_encrypted_bytes(
-                    &self.journals_dir,
-                    raw.as_bytes(),
-                    ENTRY_AAD,
-                    &key,
-                )?;
+                let tmp_path =
+                    stage_encrypted_bytes(&self.journals_dir, raw.as_bytes(), ENTRY_AAD, &key)?;
                 staged.push((tmp_path, final_path, plain_path));
                 migrated_entries += 1;
             }
@@ -727,7 +725,10 @@ mod tests {
 
         // No plaintext Entry .json files left in journals_dir
         let json_files = sorted_json_files(dir.path());
-        assert!(json_files.is_empty(), "Expected no leftover plaintext .json files");
+        assert!(
+            json_files.is_empty(),
+            "Expected no leftover plaintext .json files"
+        );
 
         // Slug-free YYYY-MM-DD_<short-id>.enc exists and does not leak Title
         let enc_name = encrypted_entry_filename(&entry);
@@ -756,10 +757,7 @@ mod tests {
         let (status, _) = reloaded.status(t0);
         assert!(status.enabled);
         assert!(status.locked);
-        assert!(matches!(
-            reloaded.active_key(t0),
-            Err(VaultError::Locked)
-        ));
+        assert!(matches!(reloaded.active_key(t0), Err(VaultError::Locked)));
         assert!(matches!(
             reloaded.unlock("wrong-passphrase", t0),
             Err(VaultError::InvalidPassphrase)
@@ -778,7 +776,9 @@ mod tests {
         ));
 
         // Explicit lock works immediately
-        reloaded.unlock(passphrase, t0 + Duration::seconds(200)).unwrap();
+        reloaded
+            .unlock(passphrase, t0 + Duration::seconds(200))
+            .unwrap();
         reloaded.lock();
         assert!(matches!(
             reloaded.active_key(t0 + Duration::seconds(201)),

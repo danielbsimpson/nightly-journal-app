@@ -91,7 +91,9 @@ async fn https_server_completes_rustls_handshake_for_local_hostname_and_rejects_
     let mut tls_stream = connector.connect(server_name, stream).await.unwrap();
 
     tls_stream
-        .write_all(b"GET /health HTTP/1.1\r\nHost: nightly-journal.local\r\nConnection: close\r\n\r\n")
+        .write_all(
+            b"GET /health HTTP/1.1\r\nHost: nightly-journal.local\r\nConnection: close\r\n\r\n",
+        )
         .await
         .unwrap();
     let mut response = String::new();
@@ -111,7 +113,10 @@ async fn https_server_completes_rustls_handshake_for_local_hostname_and_rejects_
     let untrusted_connector = TlsConnector::from(Arc::new(untrusted_client_cfg));
     let raw_stream = TcpStream::connect(addr).await.unwrap();
     let untrusted_result = untrusted_connector
-        .connect(ServerName::try_from("nightly-journal.local").unwrap(), raw_stream)
+        .connect(
+            ServerName::try_from("nightly-journal.local").unwrap(),
+            raw_stream,
+        )
         .await;
     assert!(
         untrusted_result.is_err(),

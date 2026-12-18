@@ -605,7 +605,8 @@ mod tests {
 
     #[test]
     fn generates_valid_svg_for_pairing_url() {
-        let url = "https://nightly-journal.local:8000/?pair=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
+        let url =
+            "https://nightly-journal.local:8000/?pair=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
         let qr = QrCode::encode_bytes(url.as_bytes()).unwrap();
         assert_eq!(qr.size(), 37); // Version 5 for ~86 bytes at ECC Level M
         // Top-left finder pattern center (3,3) is dark, separator (7,0) is light
