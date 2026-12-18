@@ -166,6 +166,8 @@ const els = {
   transcriptRecoveryCard: document.getElementById("transcript-recovery-card"),
   processErrorCopy: document.getElementById("process-error-copy"),
   recoveryTranscript: document.getElementById("recovery-transcript"),
+  returnDraftBtn: document.getElementById("return-draft-btn"),
+  restoreDraftBtn: document.getElementById("restore-draft-btn"),
   retryProcessBtn: document.getElementById("retry-process-btn"),
   discardTranscriptBtn: document.getElementById("discard-transcript-btn"),
 
@@ -1766,6 +1768,13 @@ function clearRecordError() {
 
 function resetDraftSession() {
   state.draftSession = null;
+  els.draftReviewForm.reset();
+  els.draftReviewForm.inert = false;
+  els.draftTranscript.textContent = "";
+  els.recoveryTranscript.textContent = "";
+  els.draftPromptBadge.textContent = "";
+  els.restoreDraftBtn.hidden = true;
+  els.returnDraftBtn.hidden = true;
   els.transcriptRecoveryCard.hidden = true;
   els.draftReviewCard.hidden = true;
   els.recorderCard.hidden = false;
@@ -1871,6 +1880,7 @@ async function handleCompletedRecording(blob, mimeType) {
       audioDurationSeconds: result.audio_duration_seconds,
       prompt,
       draft: null,
+      versions: [],
     };
     state.recording.busy = false;
     await processCurrentTranscript();
@@ -1883,8 +1893,23 @@ async function handleCompletedRecording(blob, mimeType) {
   }
 }
 
+function draftFields() {
+  return Object.fromEntries(new FormData(els.draftReviewForm));
+}
+
+function hasDraftEdits(session) {
+  const fields = draftFields();
+  return Object.keys(fields).some(key => fields[key] !== session.original[key]);
+}
+
 async function processCurrentTranscript() {
-  if (!state.draftSession) return;
+  const session = state.draftSession;
+  if (!session) return;
+
+  els.draftReviewForm.inert = true;
+  els.returnDraftBtn.disabled = true;
+  els.restoreDraftBtn.disabled = true;
+  els.reprocessDraftBtn.textContent = "Processing…";
 
   els.recordStatus.textContent = "Drafting your entry…";
   els.retryProcessBtn.disabled = true;
@@ -1905,13 +1930,20 @@ async function processCurrentTranscript() {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    state.draftSession.draft = draft;
+    if (state.draftSession !== session) return;
+    if (session.draft && hasDraftEdits(session)) session.versions.push(draftFields());
+    session.draft = draft;
     renderDraftReview();
   } catch (err) {
+    if (state.draftSession !== session) return;
     renderTranscriptRecovery(
       err.message || "Draft processing failed. Your transcript is preserved below."
     );
   } finally {
+    els.draftReviewForm.inert = false;
+    els.returnDraftBtn.disabled = false;
+    els.restoreDraftBtn.disabled = false;
+    els.reprocessDraftBtn.textContent = "Re-process";
     els.retryProcessBtn.disabled = false;
     els.reprocessDraftBtn.disabled = false;
   }
@@ -1923,6 +1955,7 @@ function renderTranscriptRecovery(errorMessage) {
   els.recordPromptCard.hidden = true;
   els.draftReviewCard.hidden = true;
   els.transcriptRecoveryCard.hidden = false;
+  els.returnDraftBtn.hidden = !state.draftSession.draft;
   els.processErrorCopy.textContent = errorMessage;
   els.recoveryTranscript.textContent = state.draftSession.transcript;
 }
@@ -1950,6 +1983,8 @@ function renderDraftReview() {
   els.draftSummary.value = draft.summary;
   els.draftActionItems.value = (draft.action_items || []).join("\n");
   els.draftTranscript.textContent = transcript;
+  state.draftSession.original = draftFields();
+  els.restoreDraftBtn.hidden = !state.draftSession.versions.length;
 }
 
 async function submitDraftForm(event) {
@@ -2232,7 +2267,21 @@ function bindEvents() {
     processCurrentTranscript();
   });
   els.discardTranscriptBtn.addEventListener("click", resetDraftSession);
+  els.returnDraftBtn.addEventListener("click", () => {
+    els.transcriptRecoveryCard.hidden = true;
+    els.draftReviewCard.hidden = false;
+  });
+  els.restoreDraftBtn.addEventListener("click", () => {
+    const session = state.draftSession;
+    if (hasDraftEdits(session) && !confirm("Replace your current edits with the previous Draft?")) return;
+    for (const [name, value] of Object.entries(session.versions.pop())) {
+      els.draftReviewForm.elements.namedItem(name).value = value;
+    }
+    els.restoreDraftBtn.hidden = !session.versions.length;
+  });
   els.reprocessDraftBtn.addEventListener("click", () => {
+    if (hasDraftEdits(state.draftSession) &&
+        !confirm("Replace your edits with a new Draft? You can restore them before saving.")) return;
     processCurrentTranscript();
   });
   els.discardDraftBtn.addEventListener("click", resetDraftSession);

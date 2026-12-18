@@ -987,6 +987,29 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
       document.getElementById('draft-tags').value = 'rust, sidecars, milestone';
       document.getElementById('draft-summary').value = 'Completed the managed AI sidecars and recording pipeline.';
       document.getElementById('draft-action-items').value = 'Close issue #27';
+    })()`);
+    const click = id => cdp.eval(`document.getElementById('${id}').click()`);
+    const fields = () => cdp.eval("Array.from(new FormData(document.querySelector('#draft-review-form')))");
+    const manual = await fields();
+    await cdp.eval("window.confirm = () => { window.warned = true; return false; }");
+    await click("reprocess-draft-btn");
+    assert.equal(await cdp.eval("!!window.warned"), true);
+    assert.deepEqual(await fields(), manual);
+    await cdp.eval("window.confirm = () => true");
+    llamaAvailable = false;
+    await click("reprocess-draft-btn");
+    await cdp.waitFor("!document.querySelector('#transcript-recovery-card').hidden");
+    await click("return-draft-btn");
+    assert.deepEqual(await fields(), manual);
+    await click("reprocess-draft-btn");
+    await cdp.waitFor("!document.querySelector('#transcript-recovery-card').hidden");
+    llamaAvailable = true;
+    await click("retry-process-btn");
+    await cdp.waitFor("!document.querySelector('#draft-review-card').hidden");
+    assert.equal(await cdp.eval("document.querySelector('#draft-title').value"), "Sidecar Milestone Wrapped");
+    await click("restore-draft-btn");
+    assert.deepEqual(await fields(), manual);
+    await cdp.eval(`(() => {
       document.getElementById('save-draft-btn').click();
     })()`);
 
