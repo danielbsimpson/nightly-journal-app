@@ -122,6 +122,9 @@ const els = {
   detailView: document.getElementById("entry-detail-view"),
   detailBackBtn: document.getElementById("detail-back-btn"),
   detailReadActions: document.getElementById("detail-read-actions"),
+  detailProcessing: document.getElementById("detail-processing"),
+  compareHeading: document.getElementById("compare-heading"),
+  saveEditBtn: document.getElementById("save-edit-btn"),
   detailEditBtn: document.getElementById("detail-edit-btn"),
   detailDeleteBtn: document.getElementById("detail-delete-btn"),
   deleteConfirmBar: document.getElementById("delete-confirm-bar"),
@@ -2036,6 +2039,10 @@ async function submitDraftForm(event) {
 // Entry's edit form; enterEditMode() repopulates them from the active Entry.
 function clearEditForm() {
   els.detailEditForm.reset();
+  els.compareHeading.hidden = true;
+  els.saveEditBtn.textContent = "Save changes";
+  els.cancelEditBtn.textContent = "Cancel";
+  els.detailEditForm.inert = false;
 }
 
 function renderEntryDetail(entry) {
@@ -2109,6 +2116,7 @@ async function openEntryDetail(entryId, origin = "entries") {
 
 function closeEntryDetail(returnToOrigin = true) {
   detailRequest?.abort();
+  cancelProcessing();
   state.activeEntry = null;
   state.editing = false;
   clearEditForm();
@@ -2118,20 +2126,59 @@ function closeEntryDetail(returnToOrigin = true) {
   detailOrigin = "entries";
 }
 
-function enterEditMode() {
+let processingRequest;
+
+function cancelProcessing() {
+  processingRequest?.abort();
+  processingRequest = null;
+  els.detailProcessing.hidden = true;
+  els.detailReadActions.hidden = false;
+}
+
+async function reprocessEntry() {
+  const entry = state.activeEntry;
+  if (!entry || processingRequest) return;
+  const request = new AbortController();
+  processingRequest = request;
+  els.detailReadActions.hidden = true;
+  els.detailError.hidden = true;
+  els.deleteConfirmBar.hidden = true;
+  els.detailProcessing.hidden = false;
+  try {
+    const draft = await apiFetch(`/entries/${entry.id}/reprocess`, {
+      method: "POST", signal: request.signal,
+    });
+    if (request.signal.aborted) return;
+    cancelProcessing();
+    enterEditMode(draft);
+    els.editTitle.focus();
+  } catch (err) {
+    if (request.signal.aborted) return;
+    cancelProcessing();
+    els.detailError.textContent = err.message || "Processing failed. Try Re-process again.";
+    els.detailError.hidden = false;
+  }
+}
+
+function enterEditMode(draft = null) {
   if (!state.activeEntry) return;
   state.editing = true;
   els.detailError.hidden = true;
   els.deleteConfirmBar.hidden = true;
-  els.detailReadMode.hidden = true;
+  els.detailReadMode.hidden = !draft;
   els.detailReadActions.hidden = true;
   els.detailEditForm.hidden = false;
-
-  els.editTitle.value = state.activeEntry.title;
-  els.editMood.value = state.activeEntry.mood;
-  els.editTags.value = (state.activeEntry.tags || []).join(", ");
-  els.editSummary.value = state.activeEntry.summary;
-  els.editActionItems.value = (state.activeEntry.action_items || []).join("\n");
+  if (draft) {
+    els.compareHeading.hidden = false;
+    els.saveEditBtn.textContent = "Apply Draft";
+    els.cancelEditBtn.textContent = "Discard Draft";
+  }
+  const fields = draft || state.activeEntry;
+  els.editTitle.value = fields.title;
+  els.editMood.value = fields.mood;
+  els.editTags.value = (fields.tags || []).join(", ");
+  els.editSummary.value = fields.summary;
+  els.editActionItems.value = (fields.action_items || []).join("\n");
 }
 
 function cancelEditMode() {
@@ -2161,14 +2208,18 @@ async function submitEditForm(event) {
     action_items: actionItems,
   };
 
+  const entry = state.activeEntry;
+  els.detailEditForm.inert = true;
   try {
-    const updated = await apiFetch(`/entries/${state.activeEntry.id}`, {
+    const updated = await apiFetch(`/entries/${entry.id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     });
-    renderEntryDetail(updated);
+    if (state.activeEntry === entry) renderEntryDetail(updated);
     await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
   } catch (err) {
+    if (state.activeEntry !== entry) return;
+    els.detailEditForm.inert = false;
     els.detailError.textContent = err.message || "Could not save changes.";
     els.detailError.hidden = false;
   }
@@ -2235,7 +2286,9 @@ function bindEvents() {
   });
 
   els.detailBackBtn.addEventListener("click", () => closeEntryDetail());
-  els.detailEditBtn.addEventListener("click", enterEditMode);
+  els.detailEditBtn.addEventListener("click", () => enterEditMode());
+  document.getElementById("detail-reprocess-btn").addEventListener("click", reprocessEntry);
+  document.getElementById("cancel-processing-btn").addEventListener("click", cancelProcessing);
   els.cancelEditBtn.addEventListener("click", cancelEditMode);
   els.detailEditForm.addEventListener("submit", submitEditForm);
 

@@ -741,6 +741,7 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
   fs.mkdirSync(chromeProfileDir, { recursive: true });
 
   let llamaAvailable = false;
+  let lastLlamaRequest;
   const mockTranscript = "I wrapped up the sidecar supervision work tonight and feel relieved.";
 
   const whisperMock = await startMockHttpServer((req, res) => {
@@ -779,6 +780,7 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
+        lastLlamaRequest = Buffer.concat(chunks).toString();
         if (!llamaAvailable) {
           res.writeHead(503, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "loading" }));
@@ -1030,6 +1032,42 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
     const savedFiles = fs.readdirSync(journalsDir).filter((name) => name !== ".trash");
     assert.equal(savedFiles.length, 1);
     assert.ok(savedFiles[0].endsWith(".json"), `Expected only JSON entry file, got ${savedFiles[0]}`);
+
+    const [saved] = await (await fetch(baseUrl + "/entries")).json();
+    const endpoint = baseUrl + "/entries/" + saved.id;
+    const read = async () => (await fetch(endpoint)).json();
+    const before = await read();
+    assert.equal(before.prompt, selectedPrompt);
+    assert.equal(before.title, "Sidecar Pipeline Complete");
+    llamaAvailable = false;
+    assert.equal((await fetch(endpoint + "/reprocess", {method:"POST"})).status, 503);
+    await click("detail-reprocess-btn");
+    await cdp.waitFor("!document.querySelector('#detail-error').hidden");
+    assert.deepEqual(await read(), before);
+    llamaAvailable = true;
+    const review = async () => {
+      await click("detail-reprocess-btn");
+      await cdp.waitFor("document.querySelector('#save-edit-btn').textContent === 'Apply Draft'");
+      assert.equal(await cdp.eval(isRenderedExpr("detail-read-mode")), true);
+      assert.equal(await cdp.eval("document.querySelector('#edit-title').value"), "Sidecar Milestone Wrapped");
+      for (const context of [selectedPrompt, mockTranscript, "milestone"]) assert.ok(lastLlamaRequest.includes(context));
+    };
+    await review();
+    await click("cancel-edit-btn");
+    assert.deepEqual(await read(), before);
+    await review();
+    await cdp.eval("document.querySelector('#edit-title').value = 'My revised title'");
+    await click("save-edit-btn");
+    await cdp.waitFor("document.querySelector('#detail-title').textContent === 'My revised title'");
+    const after = await read();
+    assert.equal(after.title, "My revised title");
+    assert.equal(after.mood, "grateful");
+    for (const key of ["id","created_at","raw_transcript","prompt","audio_duration_seconds"]) {
+      assert.equal(after[key], before[key]);
+    }
+    assert.ok(fs.existsSync(path.join(journalsDir, savedFiles[0])));
+    await cdp.waitFor("document.querySelector('.entry-card-title').textContent === 'My revised title'");
+    await cdp.waitFor("document.querySelector('.mood-chart-point').dataset.mood === 'grateful'");
 
     const storageState = await cdp.eval(`(async () => ({
       localStorageKeys: localStorage.length,

@@ -150,6 +150,7 @@
             <div class="detail-topbar">
               <button type="button" class="text-btn" id="detail-back-btn">← Back to Entries</button>
               <div class="detail-actions" id="detail-read-actions">
+                <button type="button" class="btn-secondary" id="detail-reprocess-btn">Re-process</button>
                 <button type="button" class="btn-secondary" id="detail-edit-btn">Edit</button>
                 <button type="button" class="btn-danger-ghost" id="detail-delete-btn">Delete</button>
               </div>
@@ -186,7 +187,11 @@
             </div>
 
             <!-- Edit Mode (derived fields only; Transcript stays immutable) -->
+            <p id="detail-processing" role="status" hidden>Creating a Draft…
+              <button type="button" class="text-btn" id="cancel-processing-btn">Cancel</button>
+            </p>
             <form id="detail-edit-form" class="edit-form" hidden>
+              <h3 id="compare-heading" hidden>New Draft · Saved Entry above</h3>
               <div class="field-group">
                 <label for="edit-title">Title</label>
                 <input id="edit-title" name="title" type="text" maxlength="300" required>

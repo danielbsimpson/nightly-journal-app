@@ -330,6 +330,7 @@ textarea {
 
 /* Detail & Edit Views */
 .detail-topbar {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -338,6 +339,7 @@ textarea {
 }
 
 .detail-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 8px;
 }
