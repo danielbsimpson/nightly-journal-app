@@ -27,6 +27,11 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.resolve(__dirname, "..");
 
+// Chrome may briefly hold files open after termination on Windows.
+async function removeTestProfile(tempRoot) {
+  await fs.promises.rm(tempRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+}
+
 function findBrowser() {
   const candidates = [
     process.env.CHROME_PATH,
@@ -711,8 +716,7 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
     if (cdp) cdp.close();
     if (chromeProc) chromeProc.kill();
     if (serverProc) serverProc.kill();
-    await new Promise((r) => setTimeout(r, 200));
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await removeTestProfile(tempRoot);
   }
 });
 
@@ -1094,8 +1098,7 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
     if (serverProc) serverProc.kill();
     whisperMock.server.close();
     llamaMock.server.close();
-    await new Promise((r) => setTimeout(r, 200));
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await removeTestProfile(tempRoot);
   }
 });
 
@@ -1513,8 +1516,7 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
     if (cdp) cdp.close();
     if (chromeProc) chromeProc.kill();
     if (serverProc) serverProc.kill();
-    await new Promise((r) => setTimeout(r, 200));
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await removeTestProfile(tempRoot);
   }
 });
 
@@ -1709,8 +1711,7 @@ test("iOS PWA mobile acceptance: Settings manual server URL override persists wi
     if (chromeProc) chromeProc.kill();
     if (serverA) serverA.kill();
     if (serverB) serverB.kill();
-    await new Promise((r) => setTimeout(r, 200));
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await removeTestProfile(tempRoot);
   }
 });
 
@@ -1931,8 +1932,7 @@ test("iOS PWA mobile acceptance: Weekly Reviews toggle, sync, outdated on Entry 
     if (chromeProc) chromeProc.kill();
     if (serverProc) serverProc.kill();
     mockLlama.close();
-    await new Promise((r) => setTimeout(r, 200));
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await removeTestProfile(tempRoot);
   }
 });
 
@@ -2118,8 +2118,7 @@ test("localhost admin UI generates QR pairing code, PWA handles ?pair= onboardin
     if (cdp) cdp.close();
     if (chromeProc) chromeProc.kill();
     if (serverProc) serverProc.kill();
-    await new Promise((r) => setTimeout(r, 200));
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await removeTestProfile(tempRoot);
   }
 });
 
@@ -2321,7 +2320,6 @@ test("opt-in passphrase encryption, slug-free .enc migration, mobile PWA unlock/
     if (cdp) cdp.close();
     if (chromeProc) chromeProc.kill();
     if (serverProc) serverProc.kill();
-    await new Promise((r) => setTimeout(r, 200));
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    await removeTestProfile(tempRoot);
   }
 });
