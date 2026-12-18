@@ -1376,6 +1376,52 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
     );
     assert.ok(desktopChart.minHitPx >= 32);
 
+    // Same instant and ten seconds apart on the same row, with a later outlier.
+    await cdp.eval(`(async () => {
+      const original = window.fetch;
+      const data = await (await original('/insights')).json();
+      const [first, second, last] = data.mood_over_time;
+      second.created_at = first.created_at;
+      second.valence = first.valence;
+      const near = {...first, title: 'Near', entry_id: 'near',
+        created_at: new Date(Date.parse(first.created_at) + 10000).toISOString()};
+      data.mood_over_time = [first, second, near, last];
+      window.fetch = (url, opts) => String(url).endsWith('/insights')
+        ? Promise.resolve(Response.json(data)) : original(url, opts);
+    })()`);
+    for (const width of [1280, 390]) {
+      await cdp.send("Emulation.setDeviceMetricsOverride", {width, height: 844, deviceScaleFactor: 1, mobile: width === 390});
+      await cdp.eval("document.querySelector('[data-tab=insights]').click()");
+      await cdp.waitFor("document.querySelectorAll('.mood-chart-point').length === 4");
+      assert.ok((await cdp.eval(MOOD_CHART_GEOMETRY_EXPR)).minHitPx >= 32);
+      const tap = async selector => {
+        const pos = await cdp.eval(`(() => {
+          const el = document.querySelector('${selector}');
+          el.scrollIntoView({block:'center'});
+          const r = el.getBoundingClientRect();
+          return {x:r.x+r.width/2, y:r.y+r.height/2};
+        })()`);
+        for (const type of ['mousePressed','mouseReleased']) {
+          await cdp.send('Input.dispatchMouseEvent', {type, ...pos, button:'left', clickCount:1});
+        }
+      };
+      await tap('.mood-chart-dot');
+      await cdp.waitFor("document.querySelectorAll('dialog[open] button[data-entry-id]').length === 3");
+      await tap(`dialog button[data-entry-id="${entryOldest.id}"]`);
+      await cdp.waitFor("!document.querySelector('#entry-detail-view').hidden && document.querySelector('#detail-title').textContent === 'Tense Sprint'");
+      await cdp.eval("document.querySelector('#detail-back-btn').click()");
+      await cdp.waitFor("!document.querySelector('#panel-insights').hidden");
+      const enter = async () => {
+        for (const type of ['keyDown','keyUp']) await cdp.send("Input.dispatchKeyEvent", {type, key:'Enter', code:'Enter', text: type === 'keyDown' ? '\r' : '', windowsVirtualKeyCode:13});
+      };
+      await cdp.eval("document.querySelector('.mood-chart-point').focus()");
+      await enter();
+      await cdp.eval("document.querySelectorAll('dialog[open] button[data-entry-id]')[1].focus()");
+      await enter();
+      await cdp.waitFor("!document.querySelector('#entry-detail-view').hidden && document.querySelector('#detail-title').textContent === 'Quiet Evening Walk'");
+      await cdp.eval("document.querySelector('#detail-back-btn').click()");
+    }
+
     // 8. Desktop: the fixed bottom tab bar's tabs sit inside the 720px content column
     // (its background may span the viewport, but the tabs must not spread past the header).
     const tabBarGeometry = await cdp.eval(`(() => {

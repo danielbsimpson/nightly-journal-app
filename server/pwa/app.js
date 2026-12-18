@@ -877,16 +877,49 @@ function clearMoodChart() {
   if (els.insightsMoodChart) els.insightsMoodChart.replaceChildren();
 }
 
-// Hit radius for each point: the full 44px target, shrunk to half the distance to the nearest
-// point on the same Valence row so a later point's target never covers an earlier dot.
-function moodChartHitRadii(coordinates) {
-  return coordinates.map(({ x, y }, index) => {
-    let nearest = Infinity;
-    coordinates.forEach((other, otherIndex) => {
-      if (otherIndex !== index && other.y === y) nearest = Math.min(nearest, Math.abs(other.x - x));
-    });
-    return Math.max(MOOD_CHART_DOT_RADIUS, Math.min(MOOD_CHART_HIT_RADIUS, nearest / 2));
+// Coordinates are chronological. Chain touching targets on each Valence row
+// so even a tap in the intersection always offers every affected Entry.
+function moodGroups(coordinates) {
+  const rows = new Map();
+  return coordinates.map(({ x, y, point }) => {
+    const previous = rows.get(y);
+    const group = previous && x - previous.x <= 2 * MOOD_CHART_HIT_RADIUS ? previous.group : [];
+    group.push(point);
+    rows.set(y, { x, group });
+    return group;
   });
+}
+
+function chooseMoodEntry(group) {
+  const open = point => {
+    switchTab("entries");
+    openEntryDetail(point.entry_id, "insights");
+  };
+  if (group.length === 1) return open(group[0]);
+
+  const dialog = document.createElement("dialog");
+  dialog.className = "mood-choices";
+  dialog.setAttribute("aria-label", "Choose an Entry");
+  dialog.textContent = "Choose an Entry";
+  group.forEach((point, index) => {
+    const button = document.createElement("button");
+    button.className = "btn-secondary";
+    button.dataset.entryId = point.entry_id;
+    button.textContent = `${index + 1}. ${point.title} · ${point.mood} · ${new Date(point.created_at).toLocaleString()}`;
+    button.onclick = () => {
+      dialog.close();
+      open(point);
+    };
+    dialog.append(button);
+  });
+  const cancel = document.createElement("button");
+  cancel.className = "text-btn";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => dialog.close();
+  dialog.append(cancel);
+  dialog.onclose = () => dialog.remove();
+  els.insightsMoodChart.append(dialog);
+  dialog.showModal();
 }
 
 function renderMoodChart(points) {
@@ -945,7 +978,7 @@ function renderMoodChart(points) {
 
   const coordinates = points.map((point, index) => {
     let x;
-    if (points.length === 1) {
+    if (points.length === 1 || (hasValidTimestamps && timeSpan === 0)) {
       x = (plotLeft + plotRight) / 2;
     } else if (hasValidTimestamps && timeSpan > 0) {
       x =
@@ -1003,7 +1036,7 @@ function renderMoodChart(points) {
     svg.appendChild(text);
   }
 
-  const hitRadii = moodChartHitRadii(coordinates);
+  const groups = moodGroups(coordinates);
   coordinates.forEach(({ x, y, point }, index) => {
     // Each point is a button: an invisible hit circle (up to 44px) around a small visible dot.
     const pointButton = document.createElementNS(svgNs, "g");
@@ -1024,7 +1057,7 @@ function renderMoodChart(points) {
 
     const hitArea = document.createElementNS(svgNs, "circle");
     hitArea.setAttribute("class", "mood-chart-hit");
-    hitArea.setAttribute("r", hitRadii[index].toFixed(1));
+    hitArea.setAttribute("r", String(MOOD_CHART_HIT_RADIUS));
 
     const dot = document.createElementNS(svgNs, "circle");
     dot.setAttribute("class", "mood-chart-dot");
@@ -1032,10 +1065,12 @@ function renderMoodChart(points) {
 
     pointButton.append(tooltip, hitArea, dot);
 
-    const openPointEntry = () => {
-      switchTab("entries");
-      openEntryDetail(point.entry_id, "insights");
-    };
+    const group = groups[index];
+    if (group.length > 1) {
+      pointButton.setAttribute("aria-label", `${pointLabel} · Choose from ${group.length} Entries`);
+      pointButton.setAttribute("aria-haspopup", "dialog");
+    }
+    const openPointEntry = () => chooseMoodEntry(group);
     pointButton.addEventListener("click", openPointEntry);
     pointButton.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {

@@ -758,6 +758,20 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+.mood-choices {
+  width: min(90vw, 26rem);
+  border: 0;
+  border-radius: 16px;
+}
+
+.mood-choices button {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
 .mood-chart-container {
   margin-top: 8px;
   width: 100%;
