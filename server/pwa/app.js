@@ -1366,8 +1366,8 @@ rangeSelect.onchange = customRange.onchange = () => {
 async function loadInsights() {
   const request = ++insightsRequest;
   const range = rangeSelect.value;
-  let start = document.getElementById("range-start").value;
-  let end = document.getElementById("range-end").value;
+  const start = document.getElementById("range-start").value;
+  const end = document.getElementById("range-end").value;
   try {
     let query = "";
     if (range === "custom") {
@@ -1379,13 +1379,7 @@ async function loadInsights() {
     }
     const data = await apiFetch("/insights" + query);
     if (request !== insightsRequest) return;
-    if (range !== "custom" && range !== "all") {
-      end = data.current_journal_day;
-      const first = new Date(end);
-      first.setUTCDate(first.getUTCDate() + 1 - Number(range));
-      start = first.toISOString().slice(0, 10);
-    }
-    insightsDates = range === "all" ? null : { start, end };
+    insightsDates = data.range ?? null;
     state.insights = data;
     els.insightsStatus.hidden = true;
     els.insightsStatus.textContent = "";

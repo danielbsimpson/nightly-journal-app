@@ -225,6 +225,7 @@ impl EntryIndex {
         }
 
         Insights {
+            range: (range != (NaiveDate::MIN..=NaiveDate::MAX)).then_some(range),
             total_entries: chronological.len(),
             total_words,
             current_streak: compute_streak(&journal_days, current_journal_day),

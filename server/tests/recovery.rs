@@ -33,6 +33,7 @@ fn start(tmp: &TempDir) -> axum::Router {
     )
     .unwrap()
 }
+
 async fn call(app: &axum::Router, method: Method, path: &str, data: Value, status: u16) -> Value {
     let resp = app
         .clone()
@@ -44,18 +45,28 @@ async fn call(app: &axum::Router, method: Method, path: &str, data: Value, statu
     assert_eq!(actual, status, "{path} {body}");
     body
 }
+
 async fn get(app: &axum::Router, path: &str) -> Value {
     call(app, Method::GET, path, Value::Null, 200).await
 }
+
 async fn post(app: &axum::Router, path: &str, data: Value) -> Value {
     call(app, Method::POST, path, data, 200).await
 }
+
 fn password() -> Value {
     json!({"passphrase":"a long test passphrase for recovery"})
 }
+
 async fn create(app: &axum::Router) -> Value {
-    call(app,Method::POST,"/entries",json!({"title":"Reflection","summary":"Day","raw_transcript":"verbatim","mood":"neutral","tags":["rest","work","home"],"action_items":[],"audio_duration_seconds":12.0,"prompt":"What changed?"}),201).await
+    let entry = json!({
+        "title":"Reflection", "summary":"Day", "raw_transcript":"verbatim",
+        "mood":"neutral", "tags":["rest","work","home"], "action_items":[],
+        "audio_duration_seconds":12.0, "prompt":"What changed?"
+    });
+    call(app, Method::POST, "/entries", entry, 201).await
 }
+
 #[tokio::test]
 async fn trash_survives_restart_and_protects_existing_writing() {
     for encrypted in [false, true] {
@@ -108,9 +119,12 @@ async fn backup() -> Value {
     data["entries"][0]["journal_day"] = json!("2020-01-01");
     data["weekly_review_count"] = json!(1);
     data["weekly_reviews"] = json!([{
-    "id":uuid::Uuid::new_v4(),"week_start":"2026-06-08","week_end":"2026-06-14","generated_at":"2026-06-16T00:00:00Z",
-    "title":"Reflections","overview":"Busy week","themes":["rest"],"source_entry_ids":[data["entries"][0]["id"]],"source_entry_count":1,"source_fingerprint":"a".repeat(64),
-    "outdated":false,"outdated_at":null,"highlights":[],"open_threads":[],"is_model_interpretation":true,"interpretation_label":"Model interpretation"
+        "id":uuid::Uuid::new_v4(), "week_start":"2026-06-08", "week_end":"2026-06-14",
+        "generated_at":"2026-06-16T00:00:00Z", "title":"Reflections", "overview":"Busy week",
+        "themes":["rest"], "source_entry_ids":[data["entries"][0]["id"]], "source_entry_count":1,
+        "source_fingerprint":"a".repeat(64), "outdated":false, "outdated_at":null,
+        "highlights":[], "open_threads":[], "is_model_interpretation":true,
+        "interpretation_label":"Model interpretation"
     }]);
     data
 }
@@ -214,6 +228,10 @@ async fn invalid_stale_and_failed_imports_leave_no_writing() {
     let app = start(&tmp);
     let data = backup().await;
     for (pointer, bad) in [
+        (
+            "/weekly_reviews/0/source_entry_ids/0",
+            data["weekly_reviews"][0]["id"].clone(),
+        ),
         ("/schema_version", json!(1)),
         ("/entries/0/created_at", json!("tomorrow")),
         ("/entries/0/id", json!("broken")),
@@ -256,6 +274,9 @@ async fn restart_rolls_back_partially_published_files_only() {
     let tmp = TempDir::new().unwrap();
     let app = start(&tmp);
     let first = create(&app).await;
+    let empty = tmp.path().join(".journal-import-complete");
+    fs::create_dir(&empty).unwrap();
+    let _ = start(&tmp);
     let pending = tmp.path().join(".journal-import-pending");
     fs::create_dir(&pending).unwrap();
     fs::write(pending.join(".transaction"), "journal-v2").unwrap();
@@ -275,8 +296,24 @@ async fn restart_rolls_back_partially_published_files_only() {
         tmp.path().join("partial.json"),
     )
     .unwrap();
+    // A failed rollback that left a pending transaction must block migration.
+    call(
+        &app,
+        Method::POST,
+        "/admin/api/encryption/enable",
+        password(),
+        500,
+    )
+    .await;
     let recovered = start(&tmp);
     let list = get(&recovered, "/entries").await;
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["id"], first["id"]);
+
+    // Deferred cleanup cannot leave plaintext links after enabling encryption.
+    fs::create_dir(&empty).unwrap();
+    fs::write(empty.join(".transaction"), "journal-v2").unwrap();
+    fs::hard_link(existing.path(), empty.join("staged.json")).unwrap();
+    post(&recovered, "/admin/api/encryption/enable", password()).await;
+    assert!(!empty.exists());
 }

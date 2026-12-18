@@ -238,9 +238,11 @@ pub fn build_app_with_state_clock_and_tls(
         });
     }
 
+    let gate = Arc::new(tokio::sync::RwLock::new(()));
+    let shared = middleware::from_fn_with_state(gate.clone(), shared_access);
+    let exclusive = middleware::from_fn_with_state(gate, exclusive_access);
     let protected_api = Router::new()
         .route("/trash", get(list_trash))
-        .route("/trash/{entry_id}/restore", post(restore_entry))
         .route("/prompts", get(list_prompts))
         .route("/tags", get(list_tags))
         .route("/insights", get(get_insights))
@@ -269,6 +271,8 @@ pub fn build_app_with_state_clock_and_tls(
             get(get_entry).patch(edit_entry).delete(remove_entry),
         )
         .route("/entries/{entry_id}/reprocess", post(reprocess_entry))
+        .route_layer(shared.clone())
+        .route("/trash/{entry_id}/restore", post(restore_entry).layer(exclusive.clone()))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             require_unlocked_middleware,
@@ -280,7 +284,7 @@ pub fn build_app_with_state_clock_and_tls(
 
     let vault_routes = Router::new()
         .route("/vault/status", get(get_vault_status))
-        .route("/vault/unlock", post(unlock_vault))
+        .route("/vault/unlock", post(unlock_vault).layer(shared.clone()))
         .route("/vault/lock", post(lock_vault))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -290,6 +294,7 @@ pub fn build_app_with_state_clock_and_tls(
     let export_routes = Router::new()
         .route("/export", get(export_journal))
         .route("/entries/{entry_id}/export", get(export_single_entry))
+        .route_layer(shared.clone())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             require_unlocked_middleware,
@@ -301,7 +306,9 @@ pub fn build_app_with_state_clock_and_tls(
         .route("/admin/", get(serve_admin_ui))
         .route(
             "/admin/api/import",
-            post(import_backup).layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
+            post(import_backup)
+                .route_layer(exclusive.clone())
+                .layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
         )
         .route("/admin/api/status", get(admin_status))
         .route("/admin/api/pairing-tokens", post(admin_create_pairing_token))
@@ -316,9 +323,9 @@ pub fn build_app_with_state_clock_and_tls(
         )
         .route(
             "/admin/api/encryption/enable",
-            post(admin_enable_encryption),
+            post(admin_enable_encryption).layer(exclusive),
         )
-        .route("/admin/api/encryption/unlock", post(unlock_vault))
+        .route("/admin/api/encryption/unlock", post(unlock_vault).layer(shared.clone()))
         .route("/admin/api/encryption/lock", post(lock_vault))
         .route(
             "/admin/api/encryption/settings",
@@ -337,10 +344,6 @@ pub fn build_app_with_state_clock_and_tls(
         .merge(export_routes)
         .merge(admin_routes)
         .fallback(serve_pwa)
-        .layer(middleware::from_fn_with_state(
-            Arc::new(tokio::sync::RwLock::new(())),
-            journal_access,
-        ))
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(max_body))
         .with_state(Arc::clone(&state));
@@ -349,34 +352,16 @@ pub fn build_app_with_state_clock_and_tls(
 }
 
 // A bulk publication must be invisible to readers and other writers until complete.
-async fn journal_access(
-    State(gate): State<Arc<tokio::sync::RwLock<()>>>,
-    req: Request,
-    next: Next,
-) -> Response {
-    let path = req.uri().path();
-    if matches!(path, "/admin/api/import" | "/admin/api/encryption/enable")
-        || path.starts_with("/trash/")
-    {
-        let _exclusive = gate.write().await;
-        next.run(req).await
-    } else if path.starts_with("/entries")
-        || path.starts_with("/weekly-reviews")
-        || matches!(
-            path,
-            "/trash"
-                | "/export"
-                | "/insights"
-                | "/tags"
-                | "/vault/unlock"
-                | "/admin/api/encryption/unlock"
-        )
-    {
-        let _shared = gate.read().await;
-        next.run(req).await
-    } else {
-        next.run(req).await
-    }
+type JournalGate = Arc<tokio::sync::RwLock<()>>;
+
+async fn shared_access(State(gate): State<JournalGate>, req: Request, next: Next) -> Response {
+    let _guard = gate.read().await;
+    next.run(req).await
+}
+
+async fn exclusive_access(State(gate): State<JournalGate>, req: Request, next: Next) -> Response {
+    let _guard = gate.write().await;
+    next.run(req).await
 }
 
 async fn import_backup(
@@ -872,11 +857,14 @@ async fn restore_entry(
             io::ErrorKind::AlreadyExists => ApiError::conflict("ENTRY_CONFLICT", "An Entry with this ID or filename already exists. The deleted Entry remains in Trash."),
             _ => ApiError::internal("Could not restore the Entry. Check the journal folder and try again."),
         })?.ok_or_else(|| ApiError::not_found("Entry not found in Trash."))?;
-    state
-        .index
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .upsert(&entry);
+    {
+        let mut index = state.index.write().unwrap_or_else(|e| e.into_inner());
+        if state.vault.status((state.clock)()).0.locked {
+            index.clear();
+            return Err(ApiError::locked("Journal locked during restore. Unlock to see the restored Entry."));
+        }
+        index.upsert(&entry);
+    }
     mark_entry_week_outdated(&state, &entry, key.as_ref());
     Ok(Json(entry))
 }
@@ -1641,6 +1629,9 @@ async fn admin_enable_encryption(
     let Json(body) = payload.map_err(map_json_rejection)?;
     let now = (state.clock)();
 
+    crate::backup::cleanup_complete(&state.settings.journals_dir).map_err(|_| {
+        ApiError::internal("Restart the server to recover the previous import before enabling encryption.")
+    })?;
     let (key, migrated_entries) = state
         .vault
         .enable_and_migrate(&body.passphrase, body.idle_lock_secs, now)

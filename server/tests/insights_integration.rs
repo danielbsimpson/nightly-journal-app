@@ -582,6 +582,12 @@ async fn inclusive_insights_range_keeps_all_time_streak_across_new_year() {
         assert_eq!(data["total_entries"], count);
         assert_eq!(data["current_streak"], 2);
         assert_eq!(data["total_words"], count * 2);
+        if count == 1 {
+            assert_eq!(
+                data["range"],
+                json!({"start":"2026-01-01","end":"2026-01-01"})
+            );
+        }
         if count == 2 {
             assert_eq!(
                 data["frequent_tags"],

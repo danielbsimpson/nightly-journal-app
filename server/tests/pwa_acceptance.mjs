@@ -1489,6 +1489,18 @@ test("iOS PWA mobile acceptance: Insights tab Streak edge cases, Mood/Valence tr
     await cdp.eval("releaseRange()");
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(await cdp.eval("document.querySelector('#insights-total-entries').textContent"), "0");
+    const previous = new Date(currentJournalDate);
+    previous.setDate(previous.getDate() - 1);
+    await cdp.eval(`(() => {
+      for (const input of document.querySelectorAll('#custom-range input')) input.value = '${formatLocalIsoDate(previous)}';
+      document.querySelector('#range-start').dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    await cdp.waitFor("document.querySelectorAll('.mood-chart-point').length === 1");
+    await cdp.eval(`document.querySelector('.frequent-tag-button[data-tag="walk"]').click()`);
+    await cdp.waitFor(`document.querySelectorAll('.entry-card').length === 1 && document.querySelector('.entry-card').dataset.entryId === '${entryPostMidnight.id}'`);
+    await cdp.eval("document.querySelector('#clear-date').click()");
+    await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
+    await cdp.eval("document.querySelector('[data-tab=insights]').click()");
     await cdp.eval("changeRange('all')");
     await cdp.waitFor("document.querySelector('#insights-total-entries').textContent === '3'");
 

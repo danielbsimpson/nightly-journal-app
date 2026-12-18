@@ -453,6 +453,8 @@ pub struct TagCount {
 /// Aggregated Mood trends, frequent Tags, Streak, and totals for `GET /insights`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Insights {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<std::ops::RangeInclusive<NaiveDate>>,
     pub total_entries: usize,
     pub total_words: usize,
     pub current_streak: usize,

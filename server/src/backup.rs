@@ -90,6 +90,7 @@ impl Backup {
                 .validate_and_normalize()
                 .map_err(ApiError::validation)?;
         }
+        let review_ids: HashSet<_> = self.weekly_reviews.iter().map(|r| r.id).collect();
         for r in &mut self.weekly_reviews {
             let mut sources = HashSet::new();
             if r.id.is_nil()
@@ -98,7 +99,7 @@ impl Backup {
                 || !(1..=9999).contains(&r.week_start.year())
                 || r.source_entry_ids
                     .iter()
-                    .any(|id| id.is_nil() || !sources.insert(id))
+                    .any(|id| id.is_nil() || review_ids.contains(id) || !sources.insert(id))
                 || r.source_fingerprint.len() != 64
                 || !r.source_fingerprint.bytes().all(|c| c.is_ascii_hexdigit())
             {
@@ -347,19 +348,54 @@ pub fn recover(dir: &Path) -> io::Result<()> {
                 fs::remove_file(target)?;
             }
         }
-        fs::remove_dir_all(stage)?;
+        cleanup(&stage)?;
+    }
+    cleanup_complete(dir)
+}
+
+pub fn cleanup_complete(dir: &Path) -> io::Result<()> {
+    // Never migrate encryption or start a new import over a failed rollback.
+    if dir.join(PENDING).try_exists()? {
+        return Err(io::Error::other(
+            "Pending import requires restart for recovery",
+        ));
     }
     let done = dir.join(COMPLETE);
     if done.try_exists()? {
         verify_stage(&done)?;
-        fs::remove_dir_all(done)?;
+        cleanup(&done)?;
     }
     Ok(())
 }
 
+// Only remove the marker after all staged data is gone. A crash before the
+// first record or after the last unlink can leave just the marker or an empty dir.
+fn cleanup(stage: &Path) -> io::Result<()> {
+    for child in fs::read_dir(stage)? {
+        let child = child?;
+        if child.file_name() == ".transaction" {
+            continue;
+        }
+        if child.file_type()?.is_dir() {
+            fs::remove_dir_all(child.path())?;
+        } else {
+            fs::remove_file(child.path())?;
+        }
+    }
+    let marker = stage.join(".transaction");
+    if marker.try_exists()? {
+        fs::remove_file(marker)?;
+    }
+    fs::remove_dir(stage)
+}
+
 fn verify_stage(stage: &Path) -> io::Result<()> {
-    if stage.symlink_metadata()?.file_type().is_dir()
-        && fs::read(stage.join(".transaction"))? == b"journal-v2"
+    if !stage.symlink_metadata()?.file_type().is_dir() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let marker = stage.join(".transaction");
+    if fs::read_dir(stage)?.all(|item| item.is_ok_and(|file| file.file_name() == ".transaction"))
+        || fs::read(marker)? == b"journal-v2"
     {
         Ok(())
     } else {
@@ -373,6 +409,7 @@ fn publish(
     reviews: &[WeeklyReview],
     key: Option<&VaultKey>,
 ) -> io::Result<()> {
+    cleanup_complete(dir)?;
     let stage = dir.join(PENDING);
     fs::create_dir(&stage)?;
     if let Err(err) = fs::write(stage.join(".transaction"), b"journal-v2") {
@@ -398,7 +435,7 @@ fn publish(
         recover(dir)?;
         return Err(err);
     }
-    if let Err(err) = fs::remove_dir_all(dir.join(COMPLETE)) {
+    if let Err(err) = cleanup_complete(dir) {
         tracing::warn!("Committed import cleanup deferred: {err}");
     }
     Ok(())
