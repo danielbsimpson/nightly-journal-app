@@ -460,6 +460,13 @@ const PDF_TRANSCRIPT_STYLE: PdfStyle = PdfStyle {
     space_after: 0.0,
 };
 
+fn pdf_stream(data: &[u8]) -> Vec<u8> {
+    let mut bytes = format!("<< /Length {} >>\nstream\n", data.len()).into_bytes();
+    bytes.extend_from_slice(data);
+    bytes.extend_from_slice(b"\nendstream");
+    bytes
+}
+
 fn build_pdf_document(page_streams: &[Vec<u8>], fonts: Fonts) -> Result<Vec<u8>, String> {
     let mut objects: std::collections::BTreeMap<usize, Vec<u8>> = std::collections::BTreeMap::new();
     objects.insert(
@@ -487,10 +494,7 @@ fn build_pdf_document(page_streams: &[Vec<u8>], fonts: Fonts) -> Result<Vec<u8>,
             )
             .into_bytes(),
         );
-        let mut content = format!("<< /Length {} >>\nstream\n", stream.len()).into_bytes();
-        content.extend_from_slice(stream);
-        content.extend_from_slice(b"\nendstream");
-        objects.insert(content_obj, content);
+        objects.insert(content_obj, pdf_stream(stream));
     }
 
     objects.insert(1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
@@ -876,6 +880,20 @@ mod tests {
         assert!(prompt_heading < prompt_body);
         assert!(prompt_body < transcript_heading);
         assert!(transcript_heading < transcript_body);
+    }
+
+    #[test]
+    fn pdf_exports_keep_unicode_or_explain_unsupported_output() {
+        let mut entry = sample_entry();
+        entry.prompt = Some("今日  は？ 🌙".into());
+        entry.raw_transcript = "Before  東京 🌙 after.\n\nCafé".into();
+        let pdf = render_entry_pdf(&entry, 4).unwrap();
+        let data = String::from_utf8_lossy(&pdf);
+        for code in ["<6771>", "<4EAC>", "<D83CDF19>", "<00E9>"] {
+            assert!(data.contains(code), "missing Unicode mapping {code}");
+        }
+        entry.raw_transcript.push('\u{10FFFF}');
+        assert!(render_entry_pdf(&entry, 4).unwrap_err().contains("U+10FFFF"));
     }
 
     #[test]

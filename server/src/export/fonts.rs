@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use super::pdf_stream;
 use subsetter::GlyphRemapper;
 use ttf_parser::{Face, GlyphId};
 
@@ -82,13 +83,6 @@ impl Fonts {
     }
 }
 
-fn stream(data: &[u8]) -> Vec<u8> {
-    let mut bytes = format!("<< /Length {} >>\nstream\n", data.len()).into_bytes();
-    bytes.extend_from_slice(data);
-    bytes.extend_from_slice(b"\nendstream");
-    bytes
-}
-
 impl Font {
     fn new(name: &'static str, data: &'static [u8]) -> Self {
         Self {
@@ -134,9 +128,9 @@ impl Font {
         cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend");
         let subset = subsetter::subset(self.data, 0, &glyphs)
             .map_err(|_| format!("Unable to embed {name} in PDF."))?;
-        objects.insert(file, stream(&subset));
-        objects.insert(unicode, stream(cmap.as_bytes()));
-        objects.insert(mapping, stream(&gids));
+        objects.insert(file, pdf_stream(&subset));
+        objects.insert(unicode, pdf_stream(cmap.as_bytes()));
+        objects.insert(mapping, pdf_stream(&gids));
         objects.insert(id, format!("<< /Type /Font /Subtype /Type0 /BaseFont /JOURNL+{name} /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] /ToUnicode {unicode} 0 R >>").into_bytes());
         objects.insert(descendant, format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /JOURNL+{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /CIDToGIDMap {mapping} 0 R /W [{widths}] >>").into_bytes());
         objects.insert(descriptor, format!("<< /Type /FontDescriptor /FontName /JOURNL+{name} /Flags 4 /FontBBox [-1000 -500 2000 1500] /ItalicAngle 0 /Ascent 900 /Descent -250 /CapHeight 700 /StemV 80 /FontFile2 {file} 0 R >>").into_bytes());

@@ -40,15 +40,30 @@ def verify(base):
     assert lines[start + 1]["spans"][0]["origin"][1] - lines[start]["spans"][0]["origin"][1] == 30
     assert "".join(text[start + 2:-90]) == LONG
     assert text[-90:] == [LINE] * 90
-    # Each distinct glyph must paint ink, with the same raster on repeated pages.
+    # Render the original glyphs independently from the full fonts. Compare the
+    # pixels at the same baseline, excluding any ink from neighboring letters.
+    reference = pdf.open()
+    page = reference.new_page(width=612, height=792)
+    writer = pdf.TextWriter(page.rect)
+    fonts = [pdf.Font(fontfile=str(ROOT / "fonts" / name))
+             for name in ("notosansjp.ttf", "notoemoji.ttf")]
+    chars = [char for block in doc[0].get_text("rawdict")["blocks"] for line in block["lines"]
+             for span in line["spans"] for char in span["chars"]]
+    boxes = []
     for symbol in "東京🌙é":
-        samples = []
-        for page in (doc[0], doc[-1]):
-            box = page.search_for(symbol)[-1]
-            pix = page.get_pixmap(matrix=pdf.Matrix(2, 2), clip=box, colorspace=pdf.csGRAY)
-            assert min(pix.samples) < 100
-            samples.append(pix.samples)
-        assert samples[0] == samples[1]
+        char = next(c for c in chars if c["c"] == symbol)
+        writer.append(char["origin"], symbol, font=fonts[int(symbol == "🌙")], fontsize=11)
+        box = pdf.Rect(char["bbox"])
+        box.x0 += 0.5
+        box.x1 -= 0.5
+        boxes.append(box)
+    writer.write_text(page)
+    for box in boxes:
+        def raster(source):
+            return source.get_pixmap(matrix=pdf.Matrix(4, 4), clip=box, colorspace=pdf.csGRAY).samples
+        expected, actual = raster(page), raster(doc[0])
+        assert min(expected) < 100
+        assert sum(abs(a - b) for a, b in zip(actual, expected)) / len(expected) < 5
     assert json.load(urlopen(url))["raw_transcript"] == TRANSCRIPT
     try:
         urlopen(save("Unsupported \U0010ffff") + "/export?format=pdf")

@@ -578,7 +578,8 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
         if (!String(args[0]).endsWith('/entries/${entryWork.id}')) return original(...args);
         const fail = releases.length > 0;
         await new Promise(resolve => releases.push(resolve));
-        return fail ? Response.json({detail: 'Stale failure'}, {status: 500}) : original(...args);
+        // Simulate a response already in flight, even if the client aborts.
+        return fail ? Response.json({detail: 'Stale failure'}, {status: 500}) : original(args[0]);
       };
       window.releaseSelections = () => {
         window.fetch = original;
@@ -1045,6 +1046,14 @@ test("iOS PWA mobile acceptance: record, retry processing without losing transcr
     await cdp.waitFor("!document.querySelector('#detail-error').hidden");
     assert.deepEqual(await read(), before);
     llamaAvailable = true;
+    await cdp.send("Fetch.enable", {patterns: [{urlPattern: "*/entries/*/reprocess"}]});
+    const pending = cdp.waitForEvent("Fetch.requestPaused");
+    await click("detail-reprocess-btn");
+    await pending;
+    await click("cancel-processing-btn");
+    await cdp.send("Fetch.disable");
+    assert.equal(await cdp.eval(isRenderedExpr("detail-edit-form")), false);
+    assert.deepEqual(await read(), before);
     const review = async () => {
       await click("detail-reprocess-btn");
       await cdp.waitFor("document.querySelector('#save-edit-btn').textContent === 'Apply Draft'");

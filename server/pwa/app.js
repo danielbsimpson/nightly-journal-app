@@ -1772,7 +1772,8 @@ function clearRecordError() {
 function resetDraftSession() {
   state.draftSession = null;
   els.draftReviewForm.reset();
-  els.draftReviewForm.inert = false;
+  setDraftProcessing(false);
+  els.saveDraftBtn.disabled = false;
   els.draftTranscript.textContent = "";
   els.recoveryTranscript.textContent = "";
   els.draftPromptBadge.textContent = "";
@@ -1905,18 +1906,20 @@ function hasDraftEdits(session) {
   return Object.keys(fields).some(key => fields[key] !== session.original[key]);
 }
 
+function setDraftProcessing(busy) {
+  els.draftReviewForm.inert = busy;
+  els.returnDraftBtn.disabled = busy;
+  els.restoreDraftBtn.disabled = busy;
+  els.reprocessDraftBtn.textContent = busy ? "Processing…" : "Re-process";
+  els.retryProcessBtn.disabled = busy;
+  els.reprocessDraftBtn.disabled = busy;
+}
+
 async function processCurrentTranscript() {
   const session = state.draftSession;
   if (!session) return;
-
-  els.draftReviewForm.inert = true;
-  els.returnDraftBtn.disabled = true;
-  els.restoreDraftBtn.disabled = true;
-  els.reprocessDraftBtn.textContent = "Processing…";
-
+  setDraftProcessing(true);
   els.recordStatus.textContent = "Drafting your entry…";
-  els.retryProcessBtn.disabled = true;
-  els.reprocessDraftBtn.disabled = true;
   els.draftError.hidden = true;
   clearRecordError();
 
@@ -1943,12 +1946,7 @@ async function processCurrentTranscript() {
       err.message || "Draft processing failed. Your transcript is preserved below."
     );
   } finally {
-    els.draftReviewForm.inert = false;
-    els.returnDraftBtn.disabled = false;
-    els.restoreDraftBtn.disabled = false;
-    els.reprocessDraftBtn.textContent = "Re-process";
-    els.retryProcessBtn.disabled = false;
-    els.reprocessDraftBtn.disabled = false;
+    if (state.draftSession === session) setDraftProcessing(false);
   }
 }
 
@@ -1994,7 +1992,10 @@ async function submitDraftForm(event) {
   event.preventDefault();
   if (!state.draftSession) return;
   els.draftError.hidden = true;
+  const session = state.draftSession;
+  const selection = detailRequest;
   els.saveDraftBtn.disabled = true;
+  els.reprocessDraftBtn.disabled = true;
 
   const tags = els.draftTags.value
     .split(",")
@@ -2023,15 +2024,21 @@ async function submitDraftForm(event) {
       method: "POST",
       body: JSON.stringify(payload),
     });
+    if (state.draftSession !== session) return;
     resetDraftSession();
     await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
+    if (state.activeTab !== "record" || detailRequest !== selection || state.draftSession) return;
     switchTab("entries");
     await openEntryDetail(saved.id);
   } catch (err) {
+    if (state.draftSession !== session) return;
     els.draftError.textContent = err.message || "Could not save Entry.";
     els.draftError.hidden = false;
   } finally {
-    els.saveDraftBtn.disabled = false;
+    if (state.draftSession === session) {
+      els.saveDraftBtn.disabled = false;
+      els.reprocessDraftBtn.disabled = false;
+    }
   }
 }
 
@@ -2226,13 +2233,15 @@ async function submitEditForm(event) {
 }
 
 async function confirmDeleteEntry() {
-  if (!state.activeEntry) return;
+  const entry = state.activeEntry;
+  if (!entry) return;
   els.detailError.hidden = true;
   try {
-    await apiFetch(`/entries/${state.activeEntry.id}`, { method: "DELETE" });
-    closeEntryDetail();
+    await apiFetch(`/entries/${entry.id}`, { method: "DELETE" });
+    if (state.activeEntry === entry) closeEntryDetail();
     await Promise.all([loadEntries(), loadTags(), loadInsights(), loadWeeklyReviews()]);
   } catch (err) {
+    if (state.activeEntry !== entry) return;
     els.detailError.textContent = err.message || "Could not delete entry.";
     els.detailError.hidden = false;
   }
