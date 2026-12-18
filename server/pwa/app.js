@@ -349,9 +349,8 @@ function clearSensitiveInMemoryState() {
   state.entries = [];
   state.tags = [];
   state.insights = null;
-  state.activeEntry = null;
-  state.editing = false;
-  state.draftSession = null;
+  closeEntryDetail(false);
+  resetDraftSession();
   state.weeklyReviews.reviews = [];
   clearMoodChart();
   if (els.entriesList) els.entriesList.textContent = "";
@@ -1035,7 +1034,7 @@ function renderMoodChart(points) {
 
     const openPointEntry = () => {
       switchTab("entries");
-      openEntryDetail(point.entry_id);
+      openEntryDetail(point.entry_id, "insights");
     };
     pointButton.addEventListener("click", openPointEntry);
     pointButton.addEventListener("keydown", (event) => {
@@ -2020,21 +2019,33 @@ function renderEntryDetail(entry) {
   els.detailTranscript.textContent = entry.raw_transcript;
 }
 
-async function openEntryDetail(entryId) {
+let detailRequest;
+let detailOrigin = "entries";
+
+async function openEntryDetail(entryId, origin = "entries") {
+  closeEntryDetail(false);
+  const request = new AbortController();
+  detailRequest = request;
   try {
-    const entry = await apiFetch(`/entries/${entryId}`);
+    const entry = await apiFetch(`/entries/${entryId}`, { signal: request.signal });
+    if (request.signal.aborted) return;
+    detailOrigin = origin;
+    els.detailBackBtn.textContent = origin === "insights" ? "← Back to Insights" : "← Back to Entries";
     renderEntryDetail(entry);
   } catch (err) {
-    els.entriesStatus.textContent = err.message || "Could not load entry.";
+    if (!request.signal.aborted) els.entriesStatus.textContent = err.message || "Could not load entry.";
   }
 }
 
-function closeEntryDetail() {
+function closeEntryDetail(returnToOrigin = true) {
+  detailRequest?.abort();
   state.activeEntry = null;
   state.editing = false;
   clearEditForm();
   els.detailView.hidden = true;
   els.archiveView.hidden = false;
+  if (returnToOrigin && detailOrigin === "insights") switchTab("insights");
+  detailOrigin = "entries";
 }
 
 function enterEditMode() {
@@ -2107,6 +2118,7 @@ async function confirmDeleteEntry() {
 }
 
 function switchTab(tabName) {
+  if (tabName !== "entries") detailRequest?.abort();
   state.activeTab = tabName;
   for (const btn of els.tabButtons) {
     const active = btn.dataset.tab === tabName;
@@ -2152,7 +2164,7 @@ function bindEvents() {
     loadEntriesNow();
   });
 
-  els.detailBackBtn.addEventListener("click", closeEntryDetail);
+  els.detailBackBtn.addEventListener("click", () => closeEntryDetail());
   els.detailEditBtn.addEventListener("click", enterEditMode);
   els.cancelEditBtn.addEventListener("click", cancelEditMode);
   els.detailEditForm.addEventListener("submit", submitEditForm);

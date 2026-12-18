@@ -570,6 +570,25 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
     await cdp.eval("document.getElementById('clear-filters-btn').click()");
     await cdp.waitFor("document.querySelectorAll('.entry-card').length === 3");
 
+    // Hold two earlier selections until the latest Entry is being edited.
+    await cdp.eval(`(() => {
+      const original = window.fetch;
+      const releases = [];
+      window.fetch = async (...args) => {
+        if (!String(args[0]).endsWith('/entries/${entryWork.id}')) return original(...args);
+        const fail = releases.length > 0;
+        await new Promise(resolve => releases.push(resolve));
+        return fail ? Response.json({detail: 'Stale failure'}, {status: 500}) : original(...args);
+      };
+      window.releaseSelections = () => {
+        window.fetch = original;
+        releases.forEach(resolve => resolve());
+      };
+      const earlier = document.querySelector('.entry-card[data-entry-id="${entryWork.id}"]');
+      earlier.click();
+      earlier.click();
+    })()`);
+
     // 4. Open Entry detail, verify immutable Transcript, edit derived fields
     await cdp.eval(`document.querySelector('[data-entry-id="${entryLate.id}"]').click()`);
     await cdp.waitFor("!document.getElementById('entry-detail-view').hidden");
@@ -599,6 +618,13 @@ test("iOS PWA mobile acceptance: archive, search, edit, delete, and laptop offli
       document.getElementById('edit-tags').value = 'walk, night, clarity';
       document.getElementById('edit-summary').value = 'Updated calm reflection after midnight.';
       document.getElementById('edit-action-items').value = 'Go to bed by 11pm';
+      window.releaseSelections();
+    })()`);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(await cdp.eval(isRenderedExpr("detail-edit-form")), true);
+    assert.equal(await cdp.eval("document.getElementById('edit-title').value"), "Renamed Midnight Walk");
+    assert.equal(await cdp.eval("document.body.textContent.includes('Stale failure')"), false);
+    await cdp.eval(`(() => {
       document.getElementById('save-edit-btn').click();
     })()`);
 
