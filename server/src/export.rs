@@ -426,11 +426,8 @@ struct PdfStyle {
     space_after: f64,
 }
 
-impl PdfStyle {
-    fn bold(self) -> bool {
-        self.font == "F2"
-    }
-}
+mod fonts;
+use fonts::Fonts;
 
 const PDF_TITLE_STYLE: PdfStyle = PdfStyle {
     font: "F2",
@@ -463,130 +460,7 @@ const PDF_TRANSCRIPT_STYLE: PdfStyle = PdfStyle {
     space_after: 0.0,
 };
 
-fn encode_winansi(text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    for ch in text.chars() {
-        let code = ch as u32;
-        if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
-            out.push(code as u8);
-        } else {
-            let mapped = match ch {
-                '\u{2018}' => Some(0x91),
-                '\u{2019}' => Some(0x92),
-                '\u{201C}' => Some(0x93),
-                '\u{201D}' => Some(0x94),
-                '\u{2022}' => Some(0x95),
-                '\u{2013}' => Some(0x96),
-                '\u{2014}' => Some(0x97),
-                '\u{2026}' => Some(0x85),
-                '\u{20AC}' => Some(0x80),
-                _ => None,
-            };
-            out.push(mapped.unwrap_or(b'?'));
-        }
-    }
-    out
-}
-
-fn pdf_literal(text: &str) -> String {
-    let encoded = encode_winansi(text);
-    let mut out = String::with_capacity(encoded.len() + 2);
-    out.push('(');
-    for byte in encoded {
-        match byte {
-            b'\\' => out.push_str("\\\\"),
-            b'(' => out.push_str("\\("),
-            b')' => out.push_str("\\)"),
-            0x20..=0x7E => out.push(byte as char),
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(&mut out, "\\{byte:03o}");
-            }
-        }
-    }
-    out.push(')');
-    out
-}
-
-fn estimate_helvetica_width(text: &str, style: PdfStyle) -> f64 {
-    let scale = if style.bold() { 1.07 } else { 1.0 };
-    let mut total = 0.0;
-    for ch in text.chars() {
-        let factor = if " ilI1.,;:'!|jtfr()[]".contains(ch) {
-            0.34
-        } else if "MWmw@#%&—".contains(ch) {
-            0.88
-        } else if ch.is_uppercase() {
-            0.72
-        } else {
-            0.56
-        };
-        total += style.size * factor * scale;
-    }
-    total
-}
-
-fn wrap_pdf_paragraph(
-    text: &str,
-    style: PdfStyle,
-    initial_indent: &str,
-    subsequent_indent: &str,
-) -> Vec<String> {
-    let mut lines = Vec::new();
-    for raw_line in text.replace("\r\n", "\n").split('\n') {
-        if raw_line.trim().is_empty() {
-            lines.push(String::new());
-            continue;
-        }
-        let mut current = initial_indent.to_string();
-        for word in raw_line.split_whitespace() {
-            let prefix = if current.is_empty()
-                || current == initial_indent
-                || current == subsequent_indent
-            {
-                ""
-            } else {
-                " "
-            };
-            let candidate = format!("{current}{prefix}{word}");
-            if estimate_helvetica_width(&candidate, style) <= PDF_CONTENT_WIDTH {
-                current = candidate;
-                continue;
-            }
-            if !current.trim().is_empty() {
-                lines.push(current);
-                current = format!("{subsequent_indent}{word}");
-            } else {
-                current = candidate;
-            }
-            while estimate_helvetica_width(&current, style) > PDF_CONTENT_WIDTH {
-                let chars: Vec<char> = current.chars().collect();
-                let min_len = subsequent_indent.chars().count() + 1;
-                if chars.len() <= min_len {
-                    break;
-                }
-                let mut cut = chars.len() - 1;
-                while cut > min_len {
-                    let prefix_str: String = chars[..cut].iter().collect();
-                    if estimate_helvetica_width(&prefix_str, style) <= PDF_CONTENT_WIDTH {
-                        break;
-                    }
-                    cut -= 1;
-                }
-                let head: String = chars[..cut].iter().collect();
-                let tail: String = chars[cut..].iter().collect();
-                lines.push(head);
-                current = format!("{subsequent_indent}{tail}");
-            }
-        }
-        if !current.trim().is_empty() {
-            lines.push(current);
-        }
-    }
-    lines
-}
-
-fn build_pdf_document(page_streams: &[Vec<u8>]) -> Vec<u8> {
+fn build_pdf_document(page_streams: &[Vec<u8>], fonts: Fonts) -> Result<Vec<u8>, String> {
     let mut objects: std::collections::BTreeMap<usize, Vec<u8>> = std::collections::BTreeMap::new();
     objects.insert(
         3,
@@ -599,6 +473,7 @@ fn build_pdf_document(page_streams: &[Vec<u8>]) -> Vec<u8> {
             .to_vec(),
     );
 
+    let resources = fonts.embed(&mut objects, 5 + page_streams.len() * 2)?;
     let mut kid_refs = Vec::with_capacity(page_streams.len());
     for (idx, stream) in page_streams.iter().enumerate() {
         let page_obj = 5 + 2 * idx;
@@ -607,7 +482,7 @@ fn build_pdf_document(page_streams: &[Vec<u8>]) -> Vec<u8> {
         objects.insert(
             page_obj,
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_obj} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R{resources} >> >> /Contents {content_obj} 0 R >>",
                 PDF_PAGE_WIDTH as i32, PDF_PAGE_HEIGHT as i32
             )
             .into_bytes(),
@@ -652,10 +527,11 @@ fn build_pdf_document(page_streams: &[Vec<u8>]) -> Vec<u8> {
         )
         .as_bytes(),
     );
-    output
+    Ok(output)
 }
 
 struct PdfLayout {
+    fonts: Fonts,
     pages: Vec<Vec<String>>,
     y: f64,
 }
@@ -663,6 +539,7 @@ struct PdfLayout {
 impl PdfLayout {
     fn new() -> Self {
         Self {
+            fonts: Fonts::new(),
             pages: vec![Vec::new()],
             y: PDF_PAGE_HEIGHT - PDF_MARGIN,
         }
@@ -673,29 +550,64 @@ impl PdfLayout {
         self.y = PDF_PAGE_HEIGHT - PDF_MARGIN;
     }
 
-    fn write_lines(&mut self, lines: &[String], style: PdfStyle) {
-        for line in lines {
-            if line.is_empty() {
-                self.y -= style.leading * 0.55;
-                if self.y < PDF_MARGIN {
-                    self.new_page();
+    fn write_lines(&mut self, lines: &[String], style: PdfStyle) -> Result<(), String> {
+        for paragraph in lines {
+            for raw in paragraph.replace("\r\n", "\n").split('\n') {
+                // Keep short ASCII lines in the built-in font. Longer lines and all
+                // multilingual text wrap using the exact embedded glyph advances.
+                let ascii = raw.bytes().all(|b| (32..127).contains(&b))
+                    && raw
+                        .bytes()
+                        .map(|b| if b == b' ' { 0.278 } else { 1.02 })
+                        .sum::<f64>()
+                        * style.size
+                        <= PDF_CONTENT_WIDTH;
+                let mut rest = raw;
+                loop {
+                    let mut end = rest.len();
+                    if !ascii {
+                        let mut width = 0.0;
+                        let mut boundary = None;
+                        for (i, ch) in rest.char_indices() {
+                            width += self.fonts.width(ch)? * style.size;
+                            if width > PDF_CONTENT_WIDTH {
+                                end = boundary.unwrap_or(i);
+                                break;
+                            }
+                            if ch == ' ' {
+                                boundary = Some(i + 1);
+                            }
+                        }
+                    }
+                    let (line, tail) = rest.split_at(end);
+                    if self.y - style.leading < PDF_MARGIN {
+                        self.new_page();
+                    }
+                    self.y -= style.leading;
+                    if !line.is_empty() {
+                        let show = if ascii {
+                            let escaped = line
+                                .replace('\\', "\\\\")
+                                .replace('(', "\\(")
+                                .replace(')', "\\)");
+                            format!("/{} {} Tf ({escaped}) Tj", style.font, style.size)
+                        } else {
+                            self.fonts.show(line, style.size)?
+                        };
+                        self.pages
+                            .last_mut()
+                            .unwrap()
+                            .push(format!("BT {PDF_MARGIN} {:.2} Td {show} ET", self.y));
+                    }
+                    if tail.is_empty() {
+                        break;
+                    }
+                    rest = tail;
                 }
-                continue;
             }
-            if self.y - style.leading < PDF_MARGIN {
-                self.new_page();
-            }
-            self.y -= style.leading;
-            self.pages.last_mut().unwrap().push(format!(
-                "BT /{} {} Tf {} {:.2} Td {} Tj ET",
-                style.font,
-                style.size,
-                PDF_MARGIN,
-                self.y,
-                pdf_literal(line)
-            ));
         }
         self.y -= style.space_after;
+        Ok(())
     }
 
     fn write_rule(&mut self) {
@@ -714,13 +626,12 @@ impl PdfLayout {
 }
 
 /// Render a single saved Entry as a readable, multi-page PDF 1.4 document.
-pub fn render_entry_pdf(entry: &Entry, day_boundary_hour: u32) -> Vec<u8> {
+pub fn render_entry_pdf(entry: &Entry, day_boundary_hour: u32) -> Result<Vec<u8>, String> {
     let day = journal_day_for(entry.created_at, day_boundary_hour);
     let valence_label = format_valence(entry.mood.valence());
     let mut layout = PdfLayout::new();
 
-    let title_lines = wrap_pdf_paragraph(&entry.title, PDF_TITLE_STYLE, "", "");
-    layout.write_lines(&title_lines, PDF_TITLE_STYLE);
+    layout.write_lines(std::slice::from_ref(&entry.title), PDF_TITLE_STYLE)?;
 
     let mut meta_lines = vec![
         format!(
@@ -737,43 +648,36 @@ pub fn render_entry_pdf(entry: &Entry, day_boundary_hour: u32) -> Vec<u8> {
     if let Some(edited) = entry.edited_at {
         meta_lines.insert(1, format!("Edited: {}", format_utc(edited)));
     }
-    let mut wrapped_meta = Vec::new();
-    for line in &meta_lines {
-        wrapped_meta.extend(wrap_pdf_paragraph(line, PDF_META_STYLE, "", ""));
-    }
-    layout.write_lines(&wrapped_meta, PDF_META_STYLE);
+    layout.write_lines(&meta_lines, PDF_META_STYLE)?;
     layout.write_rule();
 
     if let Some(ref prompt) = entry.prompt {
-        layout.write_lines(&["Prompt".to_string()], PDF_HEADING_STYLE);
-        let prompt_lines = wrap_pdf_paragraph(prompt, PDF_BODY_STYLE, "", "");
-        layout.write_lines(&prompt_lines, PDF_BODY_STYLE);
+        layout.write_lines(&["Prompt".to_string()], PDF_HEADING_STYLE)?;
+        layout.write_lines(std::slice::from_ref(prompt), PDF_BODY_STYLE)?;
     }
-
-    layout.write_lines(&["Summary".to_string()], PDF_HEADING_STYLE);
-    let summary_lines = wrap_pdf_paragraph(&entry.summary, PDF_BODY_STYLE, "", "");
-    layout.write_lines(&summary_lines, PDF_BODY_STYLE);
-
+    layout.write_lines(&["Summary".to_string()], PDF_HEADING_STYLE)?;
+    layout.write_lines(std::slice::from_ref(&entry.summary), PDF_BODY_STYLE)?;
     if !entry.action_items.is_empty() {
-        layout.write_lines(&["Action Items".to_string()], PDF_HEADING_STYLE);
-        let mut item_lines = Vec::new();
-        for item in &entry.action_items {
-            item_lines.extend(wrap_pdf_paragraph(item, PDF_BODY_STYLE, "- ", "  "));
-        }
-        layout.write_lines(&item_lines, PDF_BODY_STYLE);
+        layout.write_lines(&["Action Items".to_string()], PDF_HEADING_STYLE)?;
+        let items: Vec<_> = entry
+            .action_items
+            .iter()
+            .map(|item| format!("- {item}"))
+            .collect();
+        layout.write_lines(&items, PDF_BODY_STYLE)?;
     }
-
-    layout.write_lines(&["Transcript".to_string()], PDF_HEADING_STYLE);
-    let transcript_lines =
-        wrap_pdf_paragraph(&entry.raw_transcript, PDF_TRANSCRIPT_STYLE, "", "");
-    layout.write_lines(&transcript_lines, PDF_TRANSCRIPT_STYLE);
+    layout.write_lines(&["Transcript".to_string()], PDF_HEADING_STYLE)?;
+    layout.write_lines(
+        std::slice::from_ref(&entry.raw_transcript),
+        PDF_TRANSCRIPT_STYLE,
+    )?;
 
     let streams: Vec<Vec<u8>> = layout
         .pages
         .into_iter()
         .map(|cmds| cmds.join("\n").into_bytes())
         .collect();
-    build_pdf_document(&streams)
+    build_pdf_document(&streams, layout.fonts)
 }
 
 #[cfg(test)]
@@ -962,7 +866,7 @@ mod tests {
         assert!(prompt_at < transcript_at);
         assert!(txt.ends_with("Transcript\nI walked home tonight and felt really grateful.\n"));
 
-        let pdf = String::from_utf8_lossy(&render_entry_pdf(&entry, 4)).into_owned();
+        let pdf = String::from_utf8_lossy(&render_entry_pdf(&entry, 4).unwrap()).into_owned();
         let prompt_heading = pdf.find("(Prompt) Tj").unwrap();
         let prompt_body = pdf.find("(What went well today?) Tj").unwrap();
         let transcript_heading = pdf.find("(Transcript) Tj").unwrap();
@@ -981,7 +885,7 @@ mod tests {
 
         assert!(!render_entry_text(&entry, 4).contains("Prompt\n"));
         assert!(!render_entry_markdown(&entry, 4).contains("## Prompt"));
-        let pdf = String::from_utf8_lossy(&render_entry_pdf(&entry, 4)).into_owned();
+        let pdf = String::from_utf8_lossy(&render_entry_pdf(&entry, 4).unwrap()).into_owned();
         assert!(!pdf.contains("(Prompt) Tj"));
 
         let json: serde_json::Value =
@@ -1032,7 +936,7 @@ mod tests {
         assert!(txt.contains("Evening Walk Home"));
         assert!(txt.contains("Action Items\n- Call Mom tomorrow"));
 
-        let pdf = render_entry_pdf(&entry, 4);
+        let pdf = render_entry_pdf(&entry, 4).unwrap();
         let pdf_str = String::from_utf8_lossy(&pdf);
         assert!(pdf_str.starts_with("%PDF-1.4\n"));
         assert!(pdf_str.contains("Evening Walk Home"));

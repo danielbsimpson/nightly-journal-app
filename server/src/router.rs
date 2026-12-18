@@ -1693,7 +1693,8 @@ async fn export_single_entry(
         SingleEntryExportFormat::Pdf => (
             "application/pdf",
             "pdf",
-            render_entry_pdf(&entry, boundary),
+            render_entry_pdf(&entry, boundary)
+                .map_err(|message| ApiError::validation(vec![FieldError::new("format", message)]))?,
         ),
         SingleEntryExportFormat::Json => (
             "application/json; charset=utf-8",

@@ -25,6 +25,7 @@ rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+subsetter = { version = "0.2", default-features = false }
 tao = "0.34"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
@@ -32,6 +33,7 @@ tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tray-icon = "0.21"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }
